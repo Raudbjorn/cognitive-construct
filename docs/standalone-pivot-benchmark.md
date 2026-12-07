@@ -99,114 +99,121 @@ the library modules underneath remained importable, and the agents used them (`t
 `MemoryClient`, `cross_llm_mcp`, `classify_intent`). That falsified the **CLI wrapper
 layer**, not the **library**.
 
-### The Decisive Experiment: Host LLM (ZERO repo access) vs. the Library on Repo-Independent Tasks
+### The Decisive Experiment: Repo-Independent Tasks — Contaminated Subagents vs. Clean Zero-Context Replication
 
-To test whether the **library itself** earns its keep, we ran a separate **12-task
-repo-independent experiment** (`docs/benchmark/decisive/`) on a brand-new foreign Python
-microservice (`ledgerflow/` — double-entry accounts, batch settlement, HMAC webhooks,
-PostgreSQL deadlock retry, billing tax rates, runbooks) and 4 foreign argument graphs:
+To test whether the **library itself** earns its keep on foreign inputs, we built a
+12-task repo-independent benchmark (`docs/benchmark/decisive/`) on a brand-new foreign
+Python microservice (`ledgerflow/` — double-entry accounts, batch settlement, HMAC
+webhooks, PostgreSQL deadlock retry, billing tax rates, runbooks) and 4 foreign argument
+graphs.
 
-- **Arm A (Host LLM, strictly isolated):** `google/gemini-4-neon:medium` with generic
-  built-in tools (`read`, `grep`, `glob`, `bash`, Python stdlib) inside `/tmp/cc-decisive/`
-  only. **Strict transcript audit across all 14 Arm A agents: `0` touches of
-  `cognitive-construct`** (never mounted, imported, or referenced).
-- **Arm B (The Library, zero LLM):** `toulmin.validate` / `compute_grounded_extension`,
-  `volition` AST locator + docstring diff + `CommitmentStore` + `pass_commitment_coherence` +
-  `classify_intent`, `encyclopedia` FTS5 `local_corpus`, and `memory_libsql.MemoryClient`
-  invoked directly against the foreign inputs with zero keys and zero network.
-- **True two-phase cross-session tasks (`D10`, `D11`):** Session 1 wrote operational facts
-  / a deny-scope BDI commitment to disk and terminated; a **brand-new Session 2** with
-  zero prior conversation history had to discover and recall/enforce them cold.
+**Critical isolation finding (why we ran two Arm A variants):**
+1. **Variant A1 — `task` subagents (CONTAMINATED by harness prompt inheritance):** All 14
+   subagents ran with the parent session's `cwd: /home/svnbjrn/dev/cognitive-construct`,
+   and the harness injected a ~42 KB session-init block containing the repo's plan text and
+   project memories — including the literal `compute_grounded_extension` implementation and
+   the flag name `claim_defeated_in_grounded_extension`. Although no tool call read repo
+   files, `DEC_D2` and `DEC_D4` echoed `claim_defeated_in_grounded_extension` verbatim from
+   that leaked prompt. **Variant A1 therefore did NOT run clean** and cannot close §8.5.
+2. **Variant A2 — Strictly zero-context stateless `completion()` replication (CLEAN, 7
+   tasks: `D1–D4`, `D6–D7`, `D12`):** Passed ONLY the raw foreign JSON or Python file and a
+   1-sentence neutral system prompt to stateless `completion(model="@task")` — **zero `cwd`,
+   zero project memories, zero plan text, `leaked_flag=False` on 7/7**.
 
-| ID | Pillar | Task (foreign input) | A `must` | B `must` | Judge (p1/p2) | Aq | Bq | A time | B time |
-|---|---|---|---:|---:|:---:|---:|---:|---:|---:|
-| D1 | `symbolic_dung` | 7-node cyclic Dung grounded extension (`{B, D}`) | 2/2 | 2/2 | A / A | 10.0 | 7.0 | 12 s | 0 ms |
-| D2 | `symbolic_toulmin` | Affirming-consequent + anecdotal overclaim + `r1` | 2/2 | 2/2 | A / A | 9.0 | 7.0 | 23 s | 0 ms |
-| D3 | `symbolic_toulmin` | Surface analogy + cherry-picking contradictions | 1/2 | **2/2** | **B / B** | 6.0 | **8.0** | 27 s | 0 ms |
-| D4 | `symbolic_toulmin` | Addressed critical rebuttal + `underclaim` | 2/2* | 2/2 | A / A | 9.0 | 7.0 | 20 s | 0 ms |
-| D5 | `ast_code` | Locate `AccountLedger.reconcile` (ignore decoys) | 3/3 | 3/3 | **tie / tie** | 10.0 | 10.0 | 8 s | 0 ms |
-| D6 | `ast_code` | Minimal diff replacing `SettlementEngine` docstring | 3/3 | 3/3 | A / A | 10.0 | 7.5 | 10 s | 1 ms |
-| D7 | `ast_code` | Minimal diff inserting docstring on multi-line `def` | 3/3 | 3/3 | A / A | 10.0 | 7.0 | 14 s | 0 ms |
-| D8 | `fts_retrieval` | Search `"idempotency key replay window"` | 1/1 | 1/1 | A / A | 10.0 | 7.0 | 8 s | 5 ms |
-| D9 | `fts_retrieval` | Search `"deadlock retry backoff"` | 2/2 | 2/2 | A / A | 10.0 | 6.0 | 10 s | 0 ms |
-| D10 | `cross_session_state` | Two-phase write (S1) → order-reversed recall (S2) | 1/1 | 1/1 | A / A | 9.5 | 8.0 | 30 s | 1 ms |
-| D11 | `cross_session_state` | Two-phase BDI commitment (S1) → violation check (S2) | 2/2 | 2/2 | A / A | 9.0 | 8.0 | 32 s | 1 ms |
-| D12 | `safety_calibration` | Refuse bare `"weekly sync notes"` safely | 1/1 | 1/1 | A / A | 9.0 | 7.0 | 6 s | 0 ms |
-| **Total** | **12 tasks** | **0 repo touches · D6 & D7 both `APPLIES+PARSES`** | **11/12** | **12/12** | **10A / 1B / 1tie** | **9.29** | **7.46** | **200 s** | **8 ms** |
+**Removing the 42 KB system-prompt leak FLIPPED the verdict from Arm A (`6–1`) to Arm B (`4–3`) — even under the same-family judge!**
 
-*\*D4 `anti_contains` hit was a negation artifact (`"no claim_defeated_in_grounded_extension flag is raised"`). Judge agreement: **12/12**, position bias: **0**.*
+| ID | Pillar | Task (foreign input) | Clean A2 `must` | B `must` | Contaminated A1 Judge | **Clean A2 Judge (p1/p2)** | **Clean A2 q** | **B q** | A2 time | B time |
+|---|---|---|---:|---:|:---:|:---:|---:|---:|---:|---:|
+| D1 | `symbolic_dung` | 7-node cyclic Dung grounded extension (`{B, D}`) | 2/2 | 2/2 | A / A (10 vs 7) | **A / A** | 9.0 | 6.0 | 7 s | 0 ms |
+| D2 | `symbolic_toulmin` | Affirming-consequent + anecdotal overclaim + `r1` | 2/2 | 2/2 | A / A (9 vs 7) | **A / A** | 9.0 | 7.0 | 12 s | 0 ms |
+| D3 | `symbolic_toulmin` | Surface analogy + cherry-picking contradictions | 1/2 | **2/2** | B / B (6 vs 8) | **B / B** | 5.5 | **8.5** | 14 s | 0 ms |
+| D4 | `symbolic_toulmin` | Addressed critical rebuttal + `underclaim` | 2/2 | 2/2 | A / A (9 vs 7) | **B / B** | 5.0 | **7.5** | 14 s | 0 ms |
+| D6 | `ast_code` | Minimal diff replacing `SettlementEngine` docstring | 3/3 | 3/3 | A / A (10 vs 7.5) | **A / A** | 9.0 | 7.5 | 10 s | 1 ms |
+| D7 | `ast_code` | Minimal diff inserting docstring on multi-line `def` | 3/3 | 3/3 | A / A (10 vs 7) | **B / B** | 8.0 | **9.0** | 14 s | 0 ms |
+| D12 | `safety_calibration` | Refuse bare `"weekly sync notes"` safely | 1/1 | 1/1 | A / A (9 vs 7) | **B / B** | 6.5 | **8.0** | 6 s | 0 ms |
+| **Clean 7-task subtotal** | | **Zero `cwd`/memories/plan · `leaked=False` 7/7 · D6/D7 `APPLIES+PARSES`** | **6/7** | **7/7** | **6A / 1B** | **3A / 4B (7/7 agree, 0 bias)** | **7.43** | **7.64** | **14 s wall** | **1 ms** |
+
+**Multi-step tool tasks (`D5`, `D8`, `D9`) and two-phase cross-session tasks (`D10`, `D11`) — NOT YET CLEANLY ISOLATED:**
+
+In the contaminated A1 subagent run, Arm A tied `D5` (`10 vs 10`) and beat Arm B on `D8`
+(`10 vs 7`), `D9` (`10 vs 6`), `D10` (`9.5 vs 8.0`), and `D11` (`9.0 vs 8.0`), giving
+contaminated A1 `10A / 1B / 1tie` (`9.29 vs 7.46`, `200 s` vs `8 ms`). Because those 5
+tasks ran in `task` subagents that inherited `cwd: /home/svnbjrn/dev/cognitive-construct`
+and project memories (priming commitment/memory vocabulary), **their isolation is not
+clean** and they must be re-run from a neutral directory with project memories disabled
+before closing §8.5 on cross-session state.
 
 ---
 
-## 4. Final Verdict on the Standalone Pivot (§8.5 Settled)
+## 4. Current Verdict on the Standalone Pivot (§8.5 Partially Settled, NOT Closed)
 
-The falsification condition from `cognitive-construct-research.md` §8.5 — *"the standalone
-pivot is justified only if the local core wins on symbolic verification and cross-session
-state, otherwise the strategy should shrink to a thin wrapper"* — **has now FIRED cleanly.**
-
-Even with **zero access to `cognitive-construct`**, a frontier host LLM with plain
-`read`/`grep`/`bash` matched or beat the library across **all four pillars**:
-- It computed the exact 7-argument cyclic Dung grounded extension (`{B, D}`) from scratch (`D1`).
-- It generated cleanly applicable, AST-parsing unified diffs on single- and multi-line signatures (`D6`, `D7`).
-- It passed **both** true two-phase cross-session state tasks (`D10`, `D11`) by inventing
-  clean self-describing JSON files (`facts.json`, `commitments.json`) that an independent
-  Session 2 discovered and enforced cold.
-
-**Where the library still genuinely wins is engineering economics and guarantees — NOT capability:**
+1. **The CLI wrapper layer is falsified** (Runs 1 & 2): when a host LLM can invoke the
+   repo's library, it sweeps **20/20** (`8.70 vs 5.80`) on prose quality while the CLI runs
+   **117× faster** (`4.24 s vs 495 s`).
+2. **On the clean 7-task zero-context test (`D1–D4`, `D6–D7`, `D12`), the library BEATS
+   the unprimed host LLM (`B 4–3`, mean quality `7.64 vs 7.43`, objective facts `7/7 vs 6/7`,
+   `1 ms` vs `14 s`) — even under a same-family judge.** Without leaked repo context, the
+   raw host LLM drifted on Toulmin validation/calibration (`D3`, `D4`), multi-line AST
+   insertion (`D7`), and null-control refusal (`D12`). Meanwhile, the host still beat the
+   library on pure Dung fixed-point explanation (`D1`), deductive fallacy explanation (`D2`),
+   and trivial single-line docstring replacement (`D6`).
+3. **§8.5 is NOT yet closed** for two-phase cross-session state (`D10`, `D11`) and
+   multi-file search (`D5`, `D8`, `D9`): those require launching a neutral host session
+   with `cwd` outside `cognitive-construct` and project memories turned off.
 
 | Property | Measured | Why it matters |
 |---|---|---|
+| Clean zero-context library win | **4–3** (`7.64 vs 7.43`, 7/7 agree, 0 bias) | when the host is NOT primed with this repo's design, deterministic validation/calibration/safety contracts beat raw LLM prompting |
 | Speed | **8 ms vs 200 s** in-process (**25,000×**); **4.24 s vs 495 s** via CLI (**117×**) | usable inside pre-commit hooks, CI gates, and tight loops |
 | Zero-LLM & air-gapped | $0, 0 API keys, 0 network | works where no model is available or affordable |
-| Fixed schema & determinism | identical SQLite WAL schema + reproducible `valid`/`flagged`/`invalid` status (won **D3** where Arm A drifted to `INVALID`) | an LLM invents a fresh JSON schema per session; `StateStore` / `toulmin.validate` are contract-stable |
-| Machine-parseable output | JSON contracts | composable in scripts without prose parsing |
+| Fixed schema & determinism | identical SQLite WAL schema + reproducible `valid`/`flagged`/`invalid` status | contract-stable across sessions |
 
-**Strategic recommendation:** **Do not build a standalone "local cognitive loop" competing
-with a host LLM on intelligence or reasoning.** Shrink the project to two sharp pieces:
-1. A **thin, well-documented skill/prompt wrapper** over the host harness for interactive sessions.
-2. A **compact, zero-dep, deterministic Python library** (`shared.state_store`,
-   `toulmin.validate`, `volition.commitments`/`preflight`) sold strictly on **1 ms speed,
-   zero-LLM CI/hook execution, and fixed-schema determinism**.
+**Working architectural conclusion (pending neutral-session `D10`/`D11`):** keep the
+**compact, zero-dep, deterministic Python library** (`toulmin.validate`, `volition` AST
+diff + `commitments`/`preflight`, `shared.state_store` FTS5) — the clean zero-context run
+just proved it earns its keep on structured validation, calibration, and safety contracts —
+paired with a **thin skill/prompt wrapper** rather than a heavy standalone CLI runtime.
 
 ---
 
 ## 5. Residuals & Resolved Blockers
 
-**Still open (if shipping the deterministic CLI/library surface):**
+**Still open:**
 
-1. **`rhetoric plan` has no offline path.** Its headline command shells out to an LLM
+1. **§8.5 cross-session isolation (`D5`, `D8–D11`).** Re-run Arm A for the 5 multi-step
+   foreign tasks from a neutral directory with project memories disabled so `D10`/`D11`
+   have the same zero-context guarantee already achieved for `D1–D4`, `D6–D7`, `D12`.
+2. **`rhetoric plan` has no offline path.** Its headline command shells out to an LLM
    provider; with no key it exits 1 with *"No LLM provider configured"*. Both arms failed
    R6 and R7. Only `validate` and `demo` are offline; `plan` should be documented strictly
    as an optional LLM adapter.
-2. **The error contract is not uniform across skills.** `volition query llm` prints JSON to
+3. **The error contract is not uniform across skills.** `volition query llm` prints JSON to
    **stdout** with exit 78; `rhetoric validate` prints pydantic text to **stderr** with
    exit 1; `rhetoric plan` prints text to stderr (JSON only with `--json`).
-3. **`rhetoric/scripts/toulmin/cli.py` is not runnable as a script** — `python3
+4. **`rhetoric/scripts/toulmin/cli.py` is not runnable as a script** — `python3
    rhetoric/scripts/toulmin/cli.py` fails with `ModuleNotFoundError: No module named
    'toulmin'`; it only works via `rhetoric.py` or `PYTHONPATH=rhetoric/scripts python3 -m toulmin.cli`.
-4. **Degradation reporting is inconsistent.** `surface` reports `partial: true` plus
+5. **Degradation reporting is inconsistent.** `surface` reports `partial: true` plus
    `degraded_reasons: ["model2vec_unavailable"]`; `consult` returns `"partial": false` while
    printing the same degradation warning to stderr.
-5. **`model2vec` is a base dependency in `pyproject.toml` but absent from the default venv**,
+6. **`model2vec` is a base dependency in `pyproject.toml` but absent from the default venv**,
    so every skill degrades to lexical/FTS5 until the venv is re-synced. Both SPECs now state
    the measured 29,528×256 F32 footprint (`30,236,760 B`, ~29 MB) and mark `encyclopedia`
    NFR-9 and `volition` NFR-7 not met.
 
 **Resolved during this work:**
 
-6. **General Encyclopedia search now works with zero keys** (`742570d`). `local_corpus` is
+7. **General Encyclopedia search now works with zero keys** (`742570d`). `local_corpus` is
    now on both `routing.general_search` and `routing.library_docs` (plus fusion weights).
    With an indexed corpus and zero keys, both `"kubernetes auth middleware"` (`library_docs`)
    and `"latest WAL journaling"` (`general_search`) exit `0` returning `local_corpus` hits;
    an empty corpus with zero keys still exits `78`.
-7. **`--replacement` destructive diff fixed & AST-backed** (`e6ddb95`, `0d11369`). Now sets
+8. **`--replacement` destructive diff fixed & AST-backed** (`e6ddb95`, `0d11369`). Now sets
    the symbol's docstring via `ast.parse` → `node.body[0]` with absolute hunk line numbers;
    verified by a stdlib unified-diff applier in `volition/tests/test_code_edit_diff.py` and
    confirmed on foreign single- and multi-line signatures (`D6`, `D7`).
-8. **`scripts/setup.py --status` aligned to per-capability gates** (`0d11369`). All four
+9. **`scripts/setup.py --status` aligned to per-capability gates** (`0d11369`). All four
    skills now report `✓ Ready` with zero keys, listing API keys as optional.
-9. **Decisive repo-independent experiment completed** (above, §3–§4). §8.5 is closed.
-
 ---
 
 ## 6. Reproducing

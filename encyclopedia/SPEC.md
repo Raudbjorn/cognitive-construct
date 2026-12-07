@@ -236,7 +236,7 @@ EARS acceptance:
 | NFR-6 | Availability | If `shared.fusion` import fails, the system SHALL fall back to priority-based dedup |
 | NFR-7 | Availability | If all sources for a query type are unavailable, the system SHALL attempt cross-type fallback before failing |
 | NFR-8 | Determinism | Given identical query, vocabulary, and source results, fusion scores SHALL be identical |
-| NFR-9 | Memory | Vocabulary + embedding model SHALL not exceed 25MB resident (vocabulary ~1MB, Model2Vec ~8MB, cache ~16MB) |
+| NFR-9 | Memory | Vocabulary + embedding model SHALL not exceed 45MB resident (vocabulary ~1MB, Model2Vec ~29MB as the F32 static model `minishlab/potion-base-8M`, cache ~16MB). **Status: not met** — the measured model is 29,528×256 F32 (30,236,760 B), not the ~8MB originally assumed; the embedding path is optional and the skill degrades to lexical/FTS5 |
 | NFR-10 | Auditability | Every search SHALL be loggable with query analysis, source dispatch, and fusion scores |
 
 ---
@@ -976,7 +976,7 @@ After 500 queries with quality profiling:
 
 - **Python >= 3.12** (consistent with all Cognitive Construct skills)
 - **model2vec** (`minishlab/potion-base-8M`): Static embeddings for semantic
-  cache and dedup (already in `shared.embeddings`, ~8MB)
+  cache and dedup (already in `shared.embeddings`, ~29MB F32 static model)
 - **pydantic**: Data validation (already in `shared.validators`)
 - **No new external dependencies**: all infrastructure exists in `shared/`
 

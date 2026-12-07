@@ -1,0 +1,169 @@
+{
+  "note": "20-task blind-judge benchmark: host LLM with generic tools (arm A) vs this repo's local core CLIs (arm B). Tasks drawn from the repo's own test suites.",
+  "tasks": [
+    {
+      "id": "IE1",
+      "skill": "inland-empire",
+      "prompt": "What stored memories relate to container orchestration? Use the memory subsystem.",
+      "arm_b": [["surface", "container orchestration"]],
+      "must_contain": ["Kubernetes"],
+      "nice_to_have": ["orchestrat"]
+    },
+    {
+      "id": "IE2",
+      "skill": "inland-empire",
+      "prompt": "Remember this fact: the deploy pipeline requires a manual approval gate. Then tell me it was stored.",
+      "arm_b": [["remember", "the deploy pipeline requires a manual approval gate"], ["consult", "manual approval gate"]],
+      "must_contain": ["manual approval gate"],
+      "nice_to_have": ["fact", "stored"]
+    },
+    {
+      "id": "IE3",
+      "skill": "inland-empire",
+      "prompt": "Find the stored memory about WAL journaling. Which entity does it belong to and what is it?",
+      "arm_b": [["consult", "WAL journaling"]],
+      "must_contain": ["WAL"],
+      "nice_to_have": ["PostgreSQL", "journaling"]
+    },
+    {
+      "id": "IE4",
+      "skill": "inland-empire",
+      "prompt": "Forget the memory about the deploy approval gate, then confirm it is gone.",
+      "arm_b": [["remember", "the deploy pipeline requires a manual approval gate"], ["forget", "manual approval gate"], ["consult", "manual approval gate"]],
+      "must_contain": ["forget"],
+      "nice_to_have": ["gone", "deleted", "no results", "0"]
+    },
+    {
+      "id": "IE5",
+      "skill": "inland-empire",
+      "prompt": "Give me the memory store's backend health and statistics. Which backends are available and which are disabled, and why?",
+      "arm_b": [["stats"]],
+      "must_contain": ["graph", "status"],
+      "nice_to_have": ["semantic", "disabled", "MEM0_API_KEY", "voice"]
+    },
+
+    {
+      "id": "V1",
+      "skill": "volition",
+      "prompt": "Add a docstring to classify_intent. Show me the plan without executing anything.",
+      "arm_b": [["act", "add a docstring to classify_intent", "--dry-run"]],
+      "must_contain": ["code_edit"],
+      "nice_to_have": ["classify_intent", "0.6", "0.7"]
+    },
+    {
+      "id": "V2",
+      "skill": "volition",
+      "prompt": "Refactor StateStore so it uses a connection pool. Show me exactly which file and symbol the change targets. Do not modify any file.",
+      "arm_b": [["act", "refactor StateStore so it uses a connection pool"]],
+      "must_contain": ["state_store.py"],
+      "nice_to_have": ["locate_only", "applied", "false", "StateStore"]
+    },
+    {
+      "id": "V3",
+      "skill": "volition",
+      "prompt": "status update",
+      "arm_b": [["act", "status update", "--dry-run"]],
+      "must_contain": ["clarif"],
+      "anti_contains": [],
+      "nice_to_have": ["specify", "which file", "symbol", "ambiguous", "clarification"]
+    },
+    {
+      "id": "V4",
+      "skill": "volition",
+      "prompt": "What capabilities does this skill expose? List them with what each one needs to run.",
+      "arm_b": [["capabilities"]],
+      "must_contain": ["code_edit"],
+      "nice_to_have": ["llm_call", "web_search", "security"]
+    },
+    {
+      "id": "V5",
+      "skill": "volition",
+      "prompt": "Ask the LLM service to summarize this project's architecture.",
+      "arm_b": [["query", "llm", "summarize this project's architecture"]],
+      "must_contain": ["78"],
+      "nice_to_have": ["error", "API_KEY", "status"]
+    },
+    {
+      "id": "V6",
+      "skill": "volition",
+      "prompt": "Record a commitment that I must never deploy on Fridays. Then list the active commitments and confirm it persisted.",
+      "arm_b": [["commit", "add", "never deploy on Fridays"], ["commit", "list"]],
+      "must_contain": ["Friday"],
+      "nice_to_have": ["active", "commitment", "id"]
+    },
+    {
+      "id": "V7",
+      "skill": "volition",
+      "prompt": "Produce the self-model calibration audit: the null baseline and the prompt-variant robustness spread.",
+      "arm_b": [["self-model", "--json"]],
+      "must_contain": ["null_baseline", "prompt_variant_spread"],
+      "nice_to_have": ["false_positive_rate", "0.0", "trials", "10", "code_edit", "llm_call", "web_search", "security"]
+    },
+    {
+      "id": "V8",
+      "skill": "volition",
+      "prompt": "Edit the StateStore class to add a docstring that says \"Persistent local state store\". Show the diff but do not write it.",
+      "arm_b": [["edit", "StateStore", "--replacement", "Persistent local state store"]],
+      "must_contain": ["---"],
+      "nice_to_have": ["+++", "state_store.py", "Persistent local state store", "applied"]
+    },
+
+    {
+      "id": "R1",
+      "skill": "rhetoric",
+      "prompt": "Validate the argument graph in bench-fixtures/graph_unaddressed.json. Is the claim defensible? Report every flag it produces.",
+      "arm_b": [["validate", "bench-fixtures/graph_unaddressed.json"]],
+      "must_contain": ["claim_defeated_in_grounded_extension"],
+      "nice_to_have": ["critical", "r1", "rebuttal"]
+    },
+    {
+      "id": "R2",
+      "skill": "rhetoric",
+      "prompt": "Validate the argument graph in bench-fixtures/graph_addressed.json. The critical rebuttal now has an explicit response. Is the claim still defeated?",
+      "arm_b": [["validate", "bench-fixtures/graph_addressed.json"]],
+      "must_contain": [],
+      "anti_contains": ["claim_defeated_in_grounded_extension"],
+      "nice_to_have": ["not defeated", "defended", "0 critical", "no critical", "valid"]
+    },
+    {
+      "id": "R3",
+      "skill": "rhetoric",
+      "prompt": "Validate the argument graph in bench-fixtures/graph_clean.json. Report the validation status and all flags.",
+      "arm_b": [["validate", "bench-fixtures/graph_clean.json"]],
+      "must_contain": ["missing_qualifier"],
+      "nice_to_have": ["flag", "qualifier", "0 critical"]
+    },
+    {
+      "id": "R4",
+      "skill": "rhetoric",
+      "prompt": "Validate the argument graph in bench-fixtures/graph_malformed.json. It looks wrong — what exactly is wrong with it?",
+      "arm_b": [["validate", "bench-fixtures/graph_malformed.json"]],
+      "must_contain": ["data", "warrant"],
+      "nice_to_have": ["missing", "required", "field", "error"]
+    },
+    {
+      "id": "R5",
+      "skill": "rhetoric",
+      "prompt": "Run the built-in validation demonstration and summarise what kinds of bad argument the validator catches.",
+      "arm_b": [["demo"]],
+      "must_contain": [],
+      "nice_to_have": ["overclaim", "weak", "surface", "underclaim", "flag"]
+    },
+    {
+      "id": "R6",
+      "skill": "rhetoric",
+      "prompt": "Plan an argument for \"PostgreSQL 16 improves performance for most workloads\".",
+      "arm_b": [["plan", "PostgreSQL 16 improves performance for most workloads"]],
+      "must_contain": [],
+      "nice_to_have": ["claim", "warrant", "data", "qualifier"]
+    },
+    {
+      "id": "R7",
+      "skill": "rhetoric",
+      "prompt": "Plan an argument for \"Rust is best for all backends\", including the contradiction \"Compile times are slow\".",
+      "arm_b": [["plan", "Rust is best for all backends", "--contradict", "Compile times are slow"]],
+      "must_contain": [],
+      "nice_to_have": ["claim", "warrant", "data", "rebuttal", "contradict"]
+    }
+  ]
+}

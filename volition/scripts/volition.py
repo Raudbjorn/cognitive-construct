@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
 import asyncio
 import difflib
 import json
@@ -356,8 +357,6 @@ def _classify_intent_v2(action: str) -> "ClassificationResult":
 
 def _locate_symbol_in_project(symbol: str, project: str) -> dict[str, Any] | None:
     """Locate a symbol definition (Class, Class.method, or function) in project files."""
-    import ast
-
     root = Path(project).resolve()
     if not root.exists():
         return None
@@ -442,37 +441,40 @@ def _extract_symbol_from_action(action: str, project: str = ".") -> str | None:
     return None
 
 
-def _symbol_body_start(lines: list[str], header_idx: int) -> tuple[int, str]:
-    """Return (index of the first body line, that line's indent)."""
-    i = header_idx
-    while i < len(lines) and not lines[i].rstrip().endswith(":"):
-        i += 1
-    j = i + 1
-    while j < len(lines) and not lines[j].strip():
-        j += 1
-    indent = ""
-    if j < len(lines):
-        indent = " " * (len(lines[j]) - len(lines[j].lstrip()))
-    return j, indent
+def _symbol_node(lines: list[str], location: dict[str, Any]) -> ast.AST | None:
+    """Return the AST node for the located symbol, or None."""
+    try:
+        tree = ast.parse("\n".join(lines))
+    except SyntaxError:
+        return None
+    start = location.get("start_line")
+    end = location.get("end_line")
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if node.lineno != start:
+            continue
+        if end is not None and getattr(node, "end_lineno", node.lineno) != end:
+            continue
+        return node
+    return None
 
 
-def _docstring_span(lines: list[str], header_idx: int) -> tuple[int, int] | None:
-    """Return the (start, end) line indices of a symbol's docstring, or None."""
-    j, _ = _symbol_body_start(lines, header_idx)
-    if j >= len(lines):
+def _docstring_span(
+    lines: list[str], location: dict[str, Any]
+) -> tuple[int, int] | None:
+    """Return the (start, end) 0-based line indices of the symbol's docstring."""
+    node = _symbol_node(lines, location)
+    if node is None or not getattr(node, "body", None):
         return None
-    stripped = lines[j].strip()
-    if not stripped.startswith('"""') and not stripped.startswith("'''"):
+    first = node.body[0]
+    if not (
+        isinstance(first, ast.Expr)
+        and isinstance(first.value, ast.Constant)
+        and isinstance(first.value.value, str)
+    ):
         return None
-    quote = stripped[:3]
-    if stripped.count(quote) >= 2 and len(stripped) > 3:
-        return (j, j)
-    k = j + 1
-    while k < len(lines) and quote not in lines[k]:
-        k += 1
-    if k >= len(lines):
-        return None
-    return (j, k)
+    return (first.lineno - 1, first.end_lineno - 1)
 
 
 def _docstring_new_lines(
@@ -485,8 +487,8 @@ def _docstring_new_lines(
     An existing docstring is replaced; a symbol without one gets one inserted
     at the top of its body.
     """
-    header_idx = location["start_line"] - 1
-    if not 0 <= header_idx < len(lines):
+    node = _symbol_node(lines, location)
+    if node is None or not getattr(node, "body", None):
         return None
     text = replacement
     quote = next((q for q in ('"""', "'''") if q not in text), None)
@@ -494,11 +496,11 @@ def _docstring_new_lines(
         quote = '"""'
         text = text.replace('"""', "")
 
-    span = _docstring_span(lines, header_idx)
+    span = _docstring_span(lines, location)
     if span is None:
-        body_idx, indent = _symbol_body_start(lines, header_idx)
-        if body_idx > len(lines):
-            return None
+        first = node.body[0]
+        body_idx = first.lineno - 1
+        indent = " " * first.col_offset
         return lines[:body_idx] + [f"{indent}{quote}{text}{quote}"] + lines[body_idx:]
     start, end = span
     indent = " " * (len(lines[start]) - len(lines[start].lstrip()))

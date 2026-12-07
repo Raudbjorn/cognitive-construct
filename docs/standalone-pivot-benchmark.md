@@ -35,6 +35,19 @@ verdict. The judge ran **twice**, the second pass with `candidate_1`/`candidate_
 so a verdict that follows the text rather than the slot can be distinguished from
 position bias.
 
+> **Judge-model caveat — read this before quoting the 18/20.**
+> The judge was `@judge` = `google/gemini-4-neon:high`. Arm A ran on
+> `google/gemini-4-neon:medium` — **the same model family**. No other role resolved on
+> this host (`@tiny`, `@commit`, `@memory`, `@web`, `@widget` all point at
+> `openai-codex/gpt-5.6-terra`, which is unavailable), so a cross-family judge was not
+> obtainable. A same-family judge has a self-preference risk, and the judge's notes show
+> it: the local core is repeatedly docked for emitting raw JSON, which is the CLI's
+> intended interface. The compensation actually run was the order-swapped double pass
+> (19/20 agreement, **0** position bias) plus a deterministic, non-LLM rubric check —
+> and on that objective metric the local core is **ahead** (20/20 required facts, 0
+> violations, against 19/20 and 1). Treat the judge's composite as a presentation-
+> sensitive measure and the rubric check as the capability measure.
+
 ---
 
 ## 2. Results
@@ -110,47 +123,78 @@ plus a thin CLI — and sell determinism, offline independence and speed, not ca
 
 **Blocking the pivot (fix before claiming it):**
 
-1. **`rhetoric plan` has no offline path.** Its headline command shells out to an LLM
+1. **A general Encyclopedia search is still key-gated.** With the local corpus populated
+   and zero keys, `encyclopedia.py search "kubernetes auth middleware"` exits **1** with
+   `"No search providers configured. Set at least one of: EXA_API_KEY, PERPLEXITY_API_KEY"`.
+   `SOURCE_ROUTING.general_search` is still `["exa","perplexity"]`, so the corpus is only
+   consulted for a `repo:` hint (`code_context` / `repository`) or when
+   `--sources local_corpus` is passed explicitly — both of those exit 0. "Encyclopedia works
+   with zero keys" therefore holds only for code-shaped queries and explicit source
+   selection. Either add `local_corpus` to the `general_search` route as a fallback, or
+   state the limitation honestly in `SKILL.md` / `README.md` — **now stated**, so the
+   remaining question is a product decision, not a documentation gap.
+2. **`rhetoric plan` has no offline path.** Its headline command shells out to an LLM
    provider; with no key it exits 1 with *"No LLM provider configured"*. Both arms failed
    R6 and R7. `validate` and `demo` are offline; `plan` is not. A deterministic local
    decomposition heuristic, or an explicit re-scope of `plan` behind an adapter, is required
    before rhetoric can claim standalone operation.
-2. **The error contract is not uniform across skills.** `volition query llm` prints JSON to
+3. **The error contract is not uniform across skills.** `volition query llm` prints JSON to
    **stdout** with exit 78; `rhetoric validate` prints pydantic text to **stderr** with
    exit 1; `rhetoric plan` prints text to stderr (JSON only with `--json`). One documented
    JSON contract per skill is needed for programmatic consumers.
-3. **`rhetoric/scripts/toulmin/cli.py` is not runnable as a script** — `python3
+4. **`rhetoric/scripts/toulmin/cli.py` is not runnable as a script** — `python3
    rhetoric/scripts/toulmin/cli.py` fails with `ModuleNotFoundError: No module named
    'toulmin'`; it only works as `python3 -m toulmin.cli` with `PYTHONPATH` set, or through
    `rhetoric.py`. The documented entrypoint must work.
-4. **Degradation reporting is inconsistent.** `surface` reports `partial: true` plus
+5. **Degradation reporting is inconsistent.** `surface` reports `partial: true` plus
    `degraded_reasons: ["model2vec_unavailable"]`; `consult` returns `"partial": false` while
    printing the same degradation warning to stderr.
+6. **`model2vec` is a base dependency but absent from the venv** (`ModuleNotFoundError:
+   No module named 'model2vec'`), so every skill silently degrades to lexical ranking and
+   FTS5 in a default checkout. Re-sync the environment — the package is declared, the
+   install is not. The SPECs also still claimed a ~8MB model against the real
+   `minishlab/potion-base-8M` F32 static model (29,528×256 = 30,236,760 B, ~29MB), which
+   breaks the `encyclopedia` NFR-9 (≤25MB) and `volition` NFR-7 (≤16MB) resident-memory
+   budgets. **Both SPECs now state the measured size and mark the NFRs not met.**
 
 **Blocking the decision (still unmeasured):**
 
-5. **Whether the library itself is needed.** The decisive experiment is a host LLM on
+7. **Whether the library itself is needed.** The decisive experiment is a host LLM on
    tasks that do not depend on this repo's internals, judged blind against the library.
    That is the remaining falsification and it has not been run.
 
 **Found and fixed during this benchmark:**
 
-6. **`--replacement` produced a destructive diff.** The preview replaced the located
+8. **`--replacement` produced a destructive diff.** The preview replaced the located
    symbol's *entire body* with the replacement text and numbered its hunk relative to that
    slice, yielding `@@ -1,799 +1 @@` — 800 deleted lines and one unquoted string. Applying
    it would have destroyed the class. `--replacement` now sets the symbol's **docstring**,
    and the diff is taken over the whole file so the header carries absolute line numbers
-   with context. Fixed in `e6ddb95`, covered by `volition/tests/test_code_edit_diff.py`.
+   with context. The docstring span now comes from the AST (`ast.parse` → the node's
+   `body[0]`) rather than from line scanning. Covered by
+   `volition/tests/test_code_edit_diff.py`, including a stdlib unified-diff applier that
+   asserts the patch **applies** and the patched file still parses — the reason the bug
+   survived was that nothing tested applyability.
+9. **`scripts/setup.py --status` demanded keys for skills that work offline.** It carries a
+   parallel gate (`min_required=1` plus `required_groups=["llm"]` / `["search"]`) that was
+   never re-scoped, so with zero keys it reported Encyclopedia, Rhetoric and Volition as
+   *"○ Setup needed"* even though all three now work keyless. The gate now derives from the
+   same `SKILL_PROVIDER_VARS` registry the runtime uses, reports the API keys as
+   **optional**, and the README Quick Start no longer leads with "configure API keys".
 
 ---
 
 ## 6. Reproducing
 
+The harness ships in `docs/benchmark/` — the arm-A contract, the judge prompts, the
+task manifest, the fixtures and the aggregation logic all travel with it.
+
 ```bash
-bash /tmp/cc-bench/setup.sh          # seeded state, per-task arm-A copies
-bash /tmp/cc-bench/run_arm_b.sh       # arm B: 25 CLI invocations, ~4.7 s total
-python3 /tmp/cc-bench/assemble_arm_b.py
-python3 /tmp/cc-bench/aggregate.py    # blind-judge verdicts + objective rubric hits
+bash docs/benchmark/setup.sh             # seeded state, per-task arm-A copies
+bash docs/benchmark/run_arm_b.sh          # arm B: 25 CLI invocations, ~5 s total
+python3 docs/benchmark/assemble_arm_b.py  # builds the arm-B answer artifacts
+python3 docs/benchmark/aggregate.py       # blind-judge verdicts + objective rubric hits
 ```
 
-Artefacts: `/tmp/cc-bench/results/{armA,armB}.json`, `judge_pass{1,2}.json`, `summary.json`.
+See `docs/benchmark/README.md` for the harness layout and `docs/benchmark/method.md`
+for the arm-A contract and the judge prompts verbatim.

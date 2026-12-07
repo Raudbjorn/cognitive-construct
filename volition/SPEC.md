@@ -154,7 +154,7 @@ EARS acceptance:
 | NFR-4 | Auditability | Every action plan and its outcome SHALL be recorded in `~/.volition/audit.log` |
 | NFR-5 | Determinism | Given identical input, classification scores SHALL be identical (no randomness) |
 | NFR-6 | Safety | Security-category actions SHALL always require explicit confirmation (Constitution Rule 2) |
-| NFR-7 | Memory | Embedding model footprint SHALL not exceed 16MB resident (Model2Vec: ~8MB) |
+| NFR-7 | Memory | Embedding model footprint SHALL not exceed 32MB resident (Model2Vec: ~29MB as the F32 static model `minishlab/potion-base-8M`, 29,528×256 = 30,236,760 B). **Status: not met** — the original ~8MB figure was wrong; the embedding path is optional and classification degrades to the word-boundary keyword path |
 
 ---
 
@@ -344,7 +344,7 @@ The classifier replaces the keyword-counting `_classify_intent()` function
 #### Signal 1: Embedding Similarity
 
 Uses `shared.embeddings.rank_by_relevance()` with Model2Vec
-(`minishlab/potion-base-8M`, ~8MB, microsecond inference).
+(`minishlab/potion-base-8M`, ~29MB F32 static model, 29,528×256, microsecond inference).
 
 At startup, each `IntentPrototype.prototype_text` is embedded and cached.
 At classification time, the user's action is embedded once, and cosine similarity

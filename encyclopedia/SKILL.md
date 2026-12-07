@@ -37,6 +37,17 @@ python3 scripts/encyclopedia.py search "kubernetes auth middleware" --verbose
 python3 scripts/encyclopedia.py search "k8s auth" --dry-run
 ```
 
+**Offline behaviour:** the local corpus is zero-credential, but it is only routed for
+`code_context` and `repository` queries (a `repo:` hint) or when you name it explicitly with
+`--sources local_corpus`. A **general** query with no search-provider keys configured exits `1`
+with `"No search providers configured"` — the corpus is not a substitute for web search and is
+not consulted on that route. Index first, then query it explicitly:
+
+```bash
+python3 scripts/encyclopedia.py index .
+python3 scripts/encyclopedia.py search "PRAGMA journal_mode WAL" --sources local_corpus
+```
+
 **Options:**
 - `--sources <list>`: Comma-separated list of sources to query (context7, local_corpus, exa, perplexity, kagi, searxng)
 - `--limit <n>`: Maximum results to return (default: 5)

@@ -48,6 +48,25 @@ import httpx
 # Constants
 CONSTRUCT_ROOT = Path(__file__).parent.parent
 SKILLS = ["encyclopedia", "inland-empire", "rhetoric", "volition"]
+
+# The per-capability provider registry is the single source of truth for what
+# each skill needs. Import it rather than restating the requirements here.
+if str(CONSTRUCT_ROOT) not in sys.path:
+    sys.path.insert(0, str(CONSTRUCT_ROOT))
+try:
+    from shared.config_check import SKILL_PROVIDER_VARS
+except ImportError:  # pragma: no cover - setup.py must still run standalone
+    SKILL_PROVIDER_VARS = {}
+
+# The capability each skill can run with zero credentials. Since the standalone
+# rework every skill has one; the API keys only unlock optional external
+# adapters (web search, hosted LLMs, Shodan, hosted memory).
+SKILL_CORE_CAPABILITY: dict[str, str] = {
+    "encyclopedia": "local_corpus",
+    "rhetoric": "validate",
+    "volition": "code_edit",
+    "inland-empire": "default",
+}
 BROWSER_TAB_DELAY_SECONDS = 0.3  # Delay between opening browser tabs to prevent chaos
 console = Console()
 
@@ -620,8 +639,25 @@ async def run_all_tests(all_config: dict[str, dict[str, str]], detected: dict[st
 # Status Display
 # ============================================================================
 
-def check_skill_status(skill_config: SkillConfig, all_config: dict[str, dict[str, str]], detected: dict[str, str] | None = None) -> tuple[bool, list[str], list[str]]:
-    """Check if a skill is properly configured."""
+def _core_capability_needs_keys(skill_name: str) -> bool:
+    """Whether the skill's zero-credential core capability actually needs keys."""
+    capability = SKILL_CORE_CAPABILITY.get(skill_name)
+    if capability is None:
+        return True
+    required = SKILL_PROVIDER_VARS.get(skill_name, {}).get(capability)
+    if required is None:
+        return True
+    return bool(required)
+
+
+def check_skill_status(skill_config: SkillConfig, all_config: dict[str, dict[str, str]], detected: dict[str, str] | None = None) -> tuple[bool, list[str], list[str], list[str]]:
+    """Check if a skill is usable, and what optional keys it is missing.
+
+    Returns (is_ready, configured, missing, optional). A skill is ready when
+    its core capability works; every skill has a zero-credential core
+    capability, so `missing` is normally empty and the API keys show up as
+    `optional` — they unlock external adapters, they are not a prerequisite.
+    """
     configured = []
     missing = []
     group_coverage = {}
@@ -643,6 +679,11 @@ def check_skill_status(skill_config: SkillConfig, all_config: dict[str, dict[str
                         missing.append(f"(one of {group} group)")
                     break
 
+    if not _core_capability_needs_keys(skill_config.name):
+        # The skill works right now; the remaining keys only unlock the
+        # optional external adapters.
+        return True, configured, [], missing
+
     is_ready = len(missing) == 0
     if skill_config.min_required > 0:
         llm_count = sum(1 for var in skill_config.variables
@@ -652,7 +693,7 @@ def check_skill_status(skill_config: SkillConfig, all_config: dict[str, dict[str
             if not any("llm" in m for m in missing):
                 missing.append(f"(need {skill_config.min_required}+ LLM keys)")
 
-    return is_ready, configured, missing
+    return is_ready, configured, missing, []
 
 
 def create_status_table(all_config: dict[str, dict[str, str]], detected: dict[str, str] | None = None) -> Table:
@@ -662,9 +703,10 @@ def create_status_table(all_config: dict[str, dict[str, str]], detected: dict[st
     table.add_column("Status", justify="center")
     table.add_column("Configured", style="green")
     table.add_column("Missing", style="yellow")
+    table.add_column("Optional keys", style="dim")
 
     for skill_config in ALL_CONFIGS:
-        is_ready, configured, missing = check_skill_status(skill_config, all_config, detected)
+        is_ready, configured, missing, optional = check_skill_status(skill_config, all_config, detected)
 
         status = "[green]✓ Ready[/]" if is_ready else "[yellow]○ Setup needed[/]"
         icon = SKILL_ICONS.get(skill_config.name, "")
@@ -677,11 +719,16 @@ def create_status_table(all_config: dict[str, dict[str, str]], detected: dict[st
         if len(missing) > 2:
             missing_str += f" +{len(missing) - 2}"
 
+        optional_str = ", ".join(optional[:2])
+        if len(optional) > 2:
+            optional_str += f" +{len(optional) - 2}"
+
         table.add_row(
             f"{icon} {skill_config.display_name}",
             status,
             configured_str or "-",
             missing_str or "-",
+            optional_str or "-",
         )
 
     return table
@@ -906,13 +953,27 @@ def first_run_wizard():
     # Ask what to configure
     console.print()
     skills_needing_setup = []
+    skills_with_optional = []
     for skill_config in ALL_CONFIGS:
-        is_ready, _, _ = check_skill_status(skill_config, all_config, detected)
+        is_ready, _, _, optional = check_skill_status(skill_config, all_config, detected)
         if not is_ready:
             skills_needing_setup.append(skill_config)
+        elif optional:
+            skills_with_optional.append(skill_config)
 
     if not skills_needing_setup:
-        console.print("[green]✓ All skills are configured![/]")
+        if skills_with_optional:
+            console.print("[green]✓ All skills work with zero credentials.[/]")
+            console.print(
+                f"[dim]{len(skills_with_optional)} skill(s) can unlock optional external "
+                "adapters (web search, hosted LLMs) with API keys[/]"
+            )
+            if Confirm.ask("\nConfigure optional API keys now?", default=False):
+                for skill_config in skills_with_optional:
+                    configure_skill_interactive(skill_config, all_config, detected)
+                    all_config = load_all_config()  # Reload after each
+        else:
+            console.print("[green]✓ All skills are configured![/]")
         if Confirm.ask("\nWould you like to test API connectivity?", default=True):
             show_test_results()
         return

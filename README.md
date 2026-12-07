@@ -18,8 +18,12 @@ Four cognitive skills that extend Claude with knowledge retrieval, persistent su
 git clone https://github.com/Raudbjorn/cognitive-construct.git
 cd cognitive-construct
 
-# Run setup wizard (configures API keys)
+# Every skill works offline with zero API keys — nothing to configure first.
+# (Optional) configure keys to unlock the external adapters (web search, hosted LLMs):
 uv run scripts/setup.py
+
+# Check what is configured, and what is only optional
+uv run scripts/setup.py --status
 
 # Test API connectivity
 uv run scripts/setup.py --test

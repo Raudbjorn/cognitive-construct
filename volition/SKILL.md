@@ -9,6 +9,7 @@ metadata:
 ---
 
 # Volition: The Will to Act
+<img src="../docs/assets/designs/pale-circuit-volition.png" alt="Volition — Pale Circuit Software box art" width="260" />
 
 > "Between stimulus and response there is a space. In that space is our power
 > to choose our response. In our response lies our growth and our freedom."

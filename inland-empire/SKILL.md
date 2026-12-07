@@ -24,6 +24,7 @@ metadata:
 ---
 
 # Inland Empire
+<img src="../docs/assets/designs/pale-circuit-inland-empire.png" alt="Inland Empire — Pale Circuit Software box art" width="260" />
 
 > "This is your gut feeling. The raw data of the soul. When logic fails, consult the Empire."
 

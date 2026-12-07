@@ -8,6 +8,7 @@ metadata:
 ---
 
 # Rhetoric: Toulmin Argumentation Engine
+<img src="../docs/assets/designs/pale-circuit-rhetoric.png" alt="Rhetoric — Pale Circuit Software box art" width="260" />
 
 > "Give me a place to stand, and I will move the world." — Archimedes
 

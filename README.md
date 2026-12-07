@@ -1,4 +1,7 @@
 # Cognitive Construct
+![Pale Circuit Software — the four skills](docs/assets/designs/pale-circuit-boxes.png)
+
+*Visual identity: [all five design directions](docs/designs.md) — Pale Circuit Software (primary), plus portraits and three alternative packaging sets.*
 
 Four cognitive skills that extend Claude with knowledge retrieval, persistent subconscious memory, symbolic argumentation, and executive agency — unified by a persistent SQLite WAL state store (`~/.cognitive-construct/state.db`) and lightweight local Model2Vec embeddings.
 

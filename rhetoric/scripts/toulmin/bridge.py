@@ -85,21 +85,24 @@ async def generate_analogy(
         {"role": "user", "content": constraint},
     ]
 
+    request_body: dict[str, object] = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": 2048,
+        "temperature": 0.9,  # higher temp for creative exploration
+    }
+    if "inceptionlabs" in api_base or model.startswith("mercury"):
+        request_body["reasoning_effort"] = "high"  # let diffusion explore fully
+
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(
-                f"{api_base}/v1/chat/completions",
+                f"{api_base.rstrip('/')}/v1/chat/completions",
                 headers={
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {api_key}",
                 },
-                json={
-                    "model": model,
-                    "messages": messages,
-                    "max_tokens": 2048,
-                    "temperature": 0.9,  # higher temp for creative exploration
-                    "reasoning_effort": "high",  # let diffusion explore fully
-                },
+                json=request_body,
             )
             resp.raise_for_status()
     except httpx.HTTPStatusError as e:

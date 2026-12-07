@@ -40,7 +40,7 @@ Each skill wraps multiple backends behind an opaque CLI interface, enabling Clau
 │ context7      │ │ ai-counsel    │ │ memory_libsql │ │ serena (LSP)  │
 │ exa           │ │ sequential-   │ │ mem0/openem.  │ │ cross-llm-mcp │
 │ perplexity    │ │   thinking    │ │ JSONL context │ │ websearch     │
-│ git-ingest    │ │ vibe-check    │ │               │ │ shodan        │
+│ local corpus  │ │ vibe-check    │ │               │ │ shodan        │
 │ (kagi, searxng)│ │              │ │               │ │               │
 └───────────────┘ └───────────────┘ └───────────────┘ └───────────────┘
 ```
@@ -87,10 +87,9 @@ Unified knowledge retrieval with intelligent routing.
 - `context7` — Library documentation (when library is indexed)
 - `exa` — Web and code search (general fallback)
 - `perplexity` — AI-powered search
-- `mcp-git-ingest` — Repository structure analysis
+- `local_corpus` — Offline SQLite FTS5 index of local repositories (no keys required)
 - `kagi` — High-quality search (optional, closed beta)
 - `searxng` — Meta search (optional, self-hosted)
-- `CodeGraphContext` — Code graph analysis (optional, requires Neo4j)
 
 **Commands:**
 ```bash
@@ -106,7 +105,7 @@ encyclopedia.py code "github.com/sveltejs/svelte" "runes"
 |------------|---------|----------|
 | `library_docs` | context7 | exa |
 | `general_search` | exa, perplexity | kagi, searxng |
-| `code_context` | git-ingest | exa, codegraph |
+| `code_context` | local corpus | exa |
 
 **Classification:**
 1. Explicit prefixes: `doc:`, `code:`, `web:`
@@ -230,7 +229,6 @@ MEM0_API_KEY=...  # or POSTGRES_URL
 CONTEXT7_API_KEY=...      # Higher rate limits
 KAGI_API_KEY=...          # Closed beta
 SEARXNG_URL=...           # Self-hosted
-NEO4J_URI=...             # CodeGraph
 
 # Rhetoric extras
 OPENROUTER_API_KEY=...
@@ -247,7 +245,6 @@ SHODAN_API_KEY=...
 ENCYCLOPEDIA_ENABLE_CONTEXT7=true
 ENCYCLOPEDIA_ENABLE_KAGI=false
 ENCYCLOPEDIA_ENABLE_SEARXNG=false
-ENCYCLOPEDIA_ENABLE_CODEGRAPH=false
 ```
 
 ## Response Format

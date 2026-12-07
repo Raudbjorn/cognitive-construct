@@ -23,6 +23,7 @@ from toulmin.models import (
     FlagSeverity,
     InferenceType,
     QualifierCalibration,
+    RebuttalSeverity,
     StructuralCompleteness,
     ValidationResult,
     ValidationStatus,
@@ -42,16 +43,64 @@ logger = logging.getLogger(__name__)
 
 _VALID_DEDUCTIVE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     # Match both orderings: "A, A→B ⊢ B" and "A→B, A ⊢ B"
-    ("modus_ponens", re.compile(r"A.*,\s*A\s*→\s*B\s*⊢\s*B|A\s*→\s*B.*,\s*A\s*⊢\s*B", re.IGNORECASE)),
-    ("modus_tollens", re.compile(r"¬B.*,\s*A\s*→\s*B\s*⊢\s*¬A|A\s*→\s*B.*,\s*¬B\s*⊢\s*¬A", re.IGNORECASE)),
-    ("hypothetical_syllogism", re.compile(r"A\s*→\s*B.*,\s*B\s*→\s*C\s*⊢\s*A\s*→\s*C", re.IGNORECASE)),
-    ("disjunctive_syllogism", re.compile(r"A\s*∨\s*B.*,\s*¬A\s*⊢\s*B", re.IGNORECASE)),
+    ("modus_ponens", re.compile(r"^A,\s*A\s*→\s*B\s*⊢\s*B$|^A\s*→\s*B,\s*A\s*⊢\s*B$")),
+    ("modus_tollens", re.compile(r"^¬B,\s*A\s*→\s*B\s*⊢\s*¬A$|^A\s*→\s*B,\s*¬B\s*⊢\s*¬A$")),
+    ("hypothetical_syllogism", re.compile(r"^A\s*→\s*B,\s*B\s*→\s*C\s*⊢\s*A\s*→\s*C$")),
+    ("disjunctive_syllogism", re.compile(r"^A\s*∨\s*B,\s*¬A\s*⊢\s*B$|^A\s*∨\s*B,\s*¬B\s*⊢\s*A$")),
 ]
 
 _INVALID_DEDUCTIVE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("affirming_consequent", re.compile(r"B.*,\s*A.*→.*B\s*⊢\s*A", re.IGNORECASE)),
-    ("denying_antecedent", re.compile(r"¬A.*,\s*A.*→.*B\s*⊢\s*¬B", re.IGNORECASE)),
+    ("affirming_consequent", re.compile(r"^B,\s*A\s*→\s*B\s*⊢\s*A$|^A\s*→\s*B,\s*B\s*⊢\s*A$")),
+    ("denying_antecedent", re.compile(r"^¬A,\s*A\s*→\s*B\s*⊢\s*¬B$|^A\s*→\s*B,\s*¬A\s*⊢\s*¬B$")),
 ]
+
+_LOGIC_ATOM_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+
+
+def _canonicalize_formalization(raw: str) -> str:
+    """Normalize ASCII/Unicode logical operators and alpha-rename atoms to A/B/C.
+
+    Examples:
+        "P -> Q, P |- Q"              -> "A → B, A ⊢ B"
+        "Linux -> SSH, SSH |- Linux"  -> "A → B, B ⊢ A"
+        "~B, A => B |- !A"            -> "¬B, A → B ⊢ ¬A"
+    """
+    text = raw.strip()
+    # Normalize operators
+    text = text.replace("=>", "→").replace("->", "→")
+    text = text.replace("|-", "⊢").replace("therefore", "⊢")
+    text = re.sub(r"[~!]", "¬", text)
+    text = re.sub(r"\s+(?:or|\|)\s+", " ∨ ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*∨\s*", " ∨ ", text)
+    text = re.sub(r"\s*→\s*", " → ", text)
+    text = re.sub(r"\s*⊢\s*", " ⊢ ", text)
+    text = re.sub(r"¬\s+", "¬", text)
+    text = re.sub(r"\s*,\s*", ", ", text)
+    text = " ".join(text.split())
+
+    # Alpha-rename proposition identifiers based on implication/disjunction order
+    # Prefer assigning antecedent of A → B to A and consequent to B so both
+    # "B, A→B ⊢ A" and "SSH, Linux→SSH ⊢ Linux" canonicalize consistently.
+    atoms_in_order: list[str] = []
+    imp_match = re.search(r"([A-Za-z][A-Za-z0-9_]*)\s*→\s*([A-Za-z][A-Za-z0-9_]*)", text)
+    if imp_match:
+        for atom in (imp_match.group(1), imp_match.group(2)):
+            if atom not in atoms_in_order:
+                atoms_in_order.append(atom)
+    for m in _LOGIC_ATOM_RE.finditer(text):
+        atom = m.group(0)
+        if atom not in atoms_in_order:
+            atoms_in_order.append(atom)
+
+    canonical_names = ["A", "B", "C", "D", "E"]
+    mapping = {
+        atom: canonical_names[i]
+        for i, atom in enumerate(atoms_in_order[: len(canonical_names)])
+    }
+    if not mapping:
+        return text
+
+    return _LOGIC_ATOM_RE.sub(lambda m: mapping.get(m.group(0), m.group(0)), text)
 
 # ---------------------------------------------------------------------------
 # Inductive heuristics
@@ -222,7 +271,87 @@ def _pass_inferential(graph: ArgumentGraph) -> list[Flag]:
     elif w.inference_type == InferenceType.ANALOGICAL:
         flags.extend(_validate_analogical(graph))
 
+    flags.extend(_validate_rebuttal_grounding(graph))
+
     return flags
+
+
+def compute_grounded_extension(
+    arguments: set[str],
+    attacks: set[tuple[str, str]],
+) -> set[str]:
+    """Compute the defended set of an argumentation framework (pure stdlib).
+
+    An argument is *defended* when every argument attacking it is itself
+    attacked by an already-defended argument. This is the two-level defence
+    operator: it is deliberately stricter than Dung's textbook grounded
+    extension (where only direct attackers matter), so that a rebuttal which
+    has been answered stops counting against the claim while an unanswered
+    one still defeats it.
+    """
+    attackers: dict[str, set[str]] = {a: set() for a in arguments}
+    for src, dst in attacks:
+        if src in arguments and dst in arguments:
+            attackers[dst].add(src)
+
+    accepted: set[str] = set()
+    while True:
+        nxt = {
+            a for a in arguments
+            if all(any(d in accepted for d in attackers[b]) for b in attackers[a])
+        }
+        if nxt == accepted:
+            return accepted
+        accepted = nxt
+
+
+def _validate_rebuttal_grounding(graph: ArgumentGraph) -> list[Flag]:
+    """Flag a claim defeated by unanswered critical/significant rebuttals.
+
+    Only rebuttals that carry real weight (CRITICAL or SIGNIFICANT) are
+    modelled. A rebuttal that was addressed with an actual response defends
+    the claim; one that was left unanswered defeats it.
+    """
+    arguments: set[str] = {"claim"}
+    attacks: set[tuple[str, str]] = set()
+    unanswered: list[str] = []
+
+    for reb in graph.rebuttals:
+        if reb.severity not in (RebuttalSeverity.CRITICAL, RebuttalSeverity.SIGNIFICANT):
+            continue
+        arguments.add(reb.id)
+        attacks.add((reb.id, "claim"))
+        if reb.addressed and (reb.response or "").strip():
+            response_id = f"resp:{reb.id}"
+            arguments.add(response_id)
+            attacks.add((response_id, reb.id))
+        else:
+            unanswered.append(reb.id)
+
+    if not unanswered:
+        return []
+
+    grounded = compute_grounded_extension(arguments, attacks)
+    if "claim" in grounded:
+        return []
+
+    is_critical = any(
+        r.severity == RebuttalSeverity.CRITICAL and r.id in unanswered
+        for r in graph.rebuttals
+    )
+    return [
+        Flag(
+            type="claim_defeated_in_grounded_extension",
+            severity=FlagSeverity.CRITICAL if is_critical else FlagSeverity.WARNING,
+            location="rebuttals",
+            description=(
+                f"Claim is defeated in the grounded extension by unaddressed "
+                f"rebuttal(s): {', '.join(unanswered)}"
+            ),
+            remediation="Address or refute each critical/significant rebuttal with an explicit response",
+            category=FlagCategory.INTEGRITY,
+        )
+    ]
 
 
 def _validate_deductive(graph: ArgumentGraph) -> list[Flag]:
@@ -241,9 +370,11 @@ def _validate_deductive(graph: ArgumentGraph) -> list[Flag]:
         ))
         return flags
 
+    canonical = _canonicalize_formalization(formalization)
+
     # Check invalid forms first (they're more dangerous to miss)
     for name, pattern in _INVALID_DEDUCTIVE_PATTERNS:
-        if pattern.search(formalization):
+        if pattern.search(canonical):
             flags.append(Flag(
                 type=name,
                 severity=FlagSeverity.CRITICAL,
@@ -256,7 +387,7 @@ def _validate_deductive(graph: ArgumentGraph) -> list[Flag]:
 
     # Check valid forms
     for name, pattern in _VALID_DEDUCTIVE_PATTERNS:
-        if pattern.search(formalization):
+        if pattern.search(canonical):
             logger.info("Deductive form validated as %s", name)
             return flags  # valid, no flags
 
@@ -404,25 +535,73 @@ def _validate_analogical(graph: ArgumentGraph) -> list[Flag]:
 # ---------------------------------------------------------------------------
 
 
+_XREF_STOPWORDS = frozenset({
+    "the", "and", "for", "are", "but", "not", "with", "that", "this", "from",
+    "have", "has", "was", "were", "can", "will", "more", "than", "into", "about",
+})
+
+
+def _evidence_matches(evidence: str, candidate_texts: list[str]) -> bool:
+    """Check whether evidence is addressed by any candidate text.
+
+    Uses exact substring match first, then Model2Vec cosine similarity (>= 0.62)
+    when available, and falls back to salient-token overlap (>= 0.45).
+    """
+    ev_lower = evidence.lower().strip()
+    if not ev_lower or not candidate_texts:
+        return False
+
+    for cand in candidate_texts:
+        if ev_lower in cand.lower():
+            return True
+
+    # Semantic similarity via shared.embeddings (Model2Vec) if available
+    try:
+        from shared.embeddings import cosine_similarity, encode
+
+        vecs = encode([evidence, *candidate_texts])
+        if vecs is not None:
+            sims = cosine_similarity(vecs[0], vecs[1:])
+            if float(sims.max()) >= 0.62:
+                return True
+    except Exception:
+        pass
+
+    # Salient token overlap fallback (handles paraphrases without model2vec)
+    ev_tokens = {
+        w for w in re.findall(r"[a-z0-9]+", ev_lower)
+        if len(w) >= 4 and w not in _XREF_STOPWORDS
+    }
+    if not ev_tokens:
+        return False
+
+    for cand in candidate_texts:
+        cand_tokens = {
+            w for w in re.findall(r"[a-z0-9]+", cand.lower())
+            if len(w) >= 4 and w not in _XREF_STOPWORDS
+        }
+        overlap = len(ev_tokens & cand_tokens) / len(ev_tokens)
+        if overlap >= 0.45:
+            return True
+
+    return False
+
+
 def _pass_crossref(
     graph: ArgumentGraph,
     known_contradictions: list[str] | None = None,
     known_support: list[str] | None = None,
 ) -> list[Flag]:
-    """Check the argument against externally-known evidence.
-
-    In production, this queries the Encyclopedia. For PoC, contradictions and
-    supporting evidence are passed in explicitly.
-    """
+    """Check the argument against externally-known evidence."""
     flags: list[Flag] = []
 
+    rebuttal_texts = [
+        f"{r.text} {r.response or ''}".strip() for r in graph.rebuttals
+    ]
+    data_texts = [d.text for d in graph.data]
+
     for contradiction in (known_contradictions or []):
-        # Check if any rebuttal addresses this
-        addressed = any(
-            contradiction.lower() in r.text.lower() or r.response and contradiction.lower() in r.response.lower()
-            for r in graph.rebuttals
-        )
-        if not addressed:
+        if not _evidence_matches(contradiction, rebuttal_texts):
             flags.append(Flag(
                 type="incomplete_rebuttal",
                 severity=FlagSeverity.CRITICAL,
@@ -433,8 +612,7 @@ def _pass_crossref(
             ))
 
     for support in (known_support or []):
-        in_data = any(support.lower() in d.text.lower() for d in graph.data)
-        if not in_data:
+        if not _evidence_matches(support, data_texts):
             flags.append(Flag(
                 type="unused_support",
                 severity=FlagSeverity.INFO,

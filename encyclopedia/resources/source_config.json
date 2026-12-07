@@ -1,18 +1,17 @@
 {
   "sources": {
     "context7": {"priority": 100, "description": "Library documentation from Context7"},
+    "local_corpus": {"priority": 95, "description": "Locally indexed corpus (SQLite FTS5, offline)"},
     "exa": {"priority": 80, "description": "Web and code search via Exa AI"},
     "perplexity": {"priority": 70, "description": "AI-powered search via Perplexity"},
-    "mcp_git_ingest": {"priority": 60, "description": "Repository analysis"},
     "kagi": {"priority": 50, "description": "High-quality web search (optional)"},
-    "searxng": {"priority": 40, "description": "Meta search engine (optional)"},
-    "codegraph": {"priority": 30, "description": "Code graph analysis (optional)"}
+    "searxng": {"priority": 40, "description": "Meta search engine (optional)"}
   },
   "routing": {
     "library_docs": ["context7", "exa"],
     "general_search": ["exa", "perplexity"],
-    "code_context": ["mcp_git_ingest", "exa", "codegraph"],
-    "repository": ["mcp_git_ingest"]
+    "code_context": ["local_corpus", "exa"],
+    "repository": ["local_corpus"]
   },
   "deduplication": {
     "similarity_threshold": 0.85,
@@ -21,5 +20,14 @@
   "timeouts": {
     "query_timeout_seconds": 10.0,
     "total_timeout_seconds": 30.0
+  },
+  "fusion": {
+    "k": 60,
+    "weights_by_query_type": {
+      "library_docs": {"context7": 0.60, "exa": 0.40},
+      "general_search": {"exa": 0.35, "perplexity": 0.35, "kagi": 0.15, "searxng": 0.15},
+      "code_context": {"local_corpus": 0.70, "exa": 0.30},
+      "repository": {"local_corpus": 1.0}
+    }
   }
 }

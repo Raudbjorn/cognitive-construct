@@ -18,24 +18,37 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import difflib
 import json
+import logging
 import os
 import re
 import sys
 import time
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from .classify import ClassificationResult
+
+# Ensure sibling modules and repo root (shared/) are importable in CLI mode
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SCRIPTS_DIR.parent.parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 
-VOLITION_DIR = Path.home() / ".volition"
-AUDIT_LOG = VOLITION_DIR / "audit.log"
-SHODAN_AUDIT_LOG = VOLITION_DIR / "shodan_audit.jsonl"
-RATE_LIMITS_FILE = VOLITION_DIR / "rate_limits.json"
+_DEFAULT_VOLITION_DIR = Path.home() / ".volition"
+VOLITION_DIR = _DEFAULT_VOLITION_DIR
 
 SHODAN_RATE_LIMIT_PER_HOUR = 10
 IP_REDACTION_PATTERN = re.compile(r"(\d{1,3}\.\d{1,3})\.\d{1,3}\.\d{1,3}")
@@ -131,22 +144,38 @@ class CapabilityStatus:
 # ---------------------------------------------------------------------------
 
 
+def _resolve_volition_dir() -> Path:
+    """Resolve the Volition state directory.
+
+    Honors an explicitly overridden ``VOLITION_DIR`` (tests), then
+    ``COGNITIVE_CONSTRUCT_STATE_DIR`` (sandboxed runs), then ``~/.volition``.
+    """
+    if VOLITION_DIR != _DEFAULT_VOLITION_DIR:
+        return VOLITION_DIR
+    env_dir = os.environ.get("COGNITIVE_CONSTRUCT_STATE_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser()
+    return VOLITION_DIR
+
+
 def _ensure_volition_dir() -> None:
-    """Ensure ~/.volition directory exists."""
-    VOLITION_DIR.mkdir(parents=True, exist_ok=True)
+    """Ensure the Volition state directory exists."""
+    _resolve_volition_dir().mkdir(parents=True, exist_ok=True)
 
 
 def _load_env_local() -> None:
-    """Load environment variables from .env.local if present."""
-    env_file = Path(__file__).parent / ".env.local"
-    if env_file.exists():
-        with open(env_file) as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    key, _, value = line.partition("=")
-                    value = value.strip().strip("\"'")
-                    os.environ.setdefault(key.strip(), value)
+    """Load environment variables from volition/.env.local and repo root .env.local."""
+    skill_dir = Path(__file__).resolve().parent.parent
+    repo_root = skill_dir.parent
+    for env_file in (skill_dir / ".env.local", repo_root / ".env.local"):
+        if env_file.exists():
+            with open(env_file) as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        key, _, value = line.partition("=")
+                        value = value.strip().strip("\"'")
+                        os.environ.setdefault(key.strip(), value)
 
 
 def _is_shodan_disabled() -> bool:
@@ -169,9 +198,10 @@ def _has_api_key(env_var: str) -> bool:
 
 def _load_rate_limits() -> dict[str, Any]:
     """Load rate limit state."""
-    if RATE_LIMITS_FILE.exists():
+    rate_limits_file = _resolve_volition_dir() / "rate_limits.json"
+    if rate_limits_file.exists():
         try:
-            with open(RATE_LIMITS_FILE) as f:
+            with open(rate_limits_file) as f:
                 return json.load(f)
         except (json.JSONDecodeError, OSError):
             pass
@@ -181,7 +211,7 @@ def _load_rate_limits() -> dict[str, Any]:
 def _save_rate_limits(state: dict[str, Any]) -> None:
     """Save rate limit state."""
     _ensure_volition_dir()
-    with open(RATE_LIMITS_FILE, "w") as f:
+    with open(_resolve_volition_dir() / "rate_limits.json", "w") as f:
         json.dump(state, f)
 
 
@@ -197,11 +227,12 @@ def _check_shodan_rate_limit() -> Result[None, VolitionError]:
     # Reset window if hour has passed
     if now - window_start > 3600:
         shodan = {"count": 0, "window_start": now}
+        count = 0
         state["shodan"] = shodan
         _save_rate_limits(state)
 
     if shodan["count"] >= SHODAN_RATE_LIMIT_PER_HOUR:
-        remaining = int(3600 - (now - window_start))
+        remaining = int(3600 - (now - shodan["window_start"]))
         return Err(
             VolitionError(
                 message=f"Shodan rate limit exceeded ({SHODAN_RATE_LIMIT_PER_HOUR}/hour). "
@@ -226,7 +257,7 @@ def _audit_log(entry: dict[str, Any]) -> None:
     """Append to general audit log."""
     _ensure_volition_dir()
     entry["timestamp"] = datetime.now().isoformat()
-    with open(AUDIT_LOG, "a") as f:
+    with open(_resolve_volition_dir() / "audit.log", "a") as f:
         f.write(json.dumps(entry) + "\n")
 
 
@@ -246,7 +277,7 @@ def _shodan_audit_log(
         "result_count": result_count,
         "severity": severity,
     }
-    with open(SHODAN_AUDIT_LOG, "a") as f:
+    with open(_resolve_volition_dir() / "shodan_audit.jsonl", "a") as f:
         f.write(json.dumps(entry) + "\n")
 
 
@@ -299,7 +330,10 @@ def _classify_intent_v2(action: str) -> "ClassificationResult":
 
     Falls back to legacy keyword classification if the engine fails.
     """
-    from .classify import classify_intent, ClassificationResult, CandidateScore
+    try:
+        from .classify import classify_intent, ClassificationResult, CandidateScore
+    except ImportError:
+        from classify import classify_intent, ClassificationResult, CandidateScore
 
     try:
         return classify_intent(action)
@@ -320,31 +354,173 @@ def _classify_intent_v2(action: str) -> "ClassificationResult":
 # ---------------------------------------------------------------------------
 
 
+def _locate_symbol_in_project(symbol: str, project: str) -> dict[str, Any] | None:
+    """Locate a symbol definition (Class, Class.method, or function) in project files."""
+    import ast
+
+    root = Path(project).resolve()
+    if not root.exists():
+        return None
+
+    parts = [p for p in symbol.split(".") if p]
+    target_class = parts[0] if len(parts) > 1 else None
+    target_name = parts[-1] if parts else symbol
+    skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", "target", "dist"}
+
+    # 1. Exact Python AST symbol search
+    for py_file in root.rglob("*.py"):
+        if any(part in skip_dirs for part in py_file.parts):
+            continue
+        try:
+            tree = ast.parse(py_file.read_text(encoding="utf-8", errors="ignore"))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if target_class:
+                if isinstance(node, ast.ClassDef) and node.name == target_class:
+                    for item in node.body:
+                        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == target_name:
+                            return {
+                                "file": str(py_file.relative_to(root)),
+                                "start_line": item.lineno,
+                                "end_line": getattr(item, "end_lineno", item.lineno),
+                                "kind": "method",
+                            }
+            elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == target_name:
+                return {
+                    "file": str(py_file.relative_to(root)),
+                    "start_line": node.lineno,
+                    "end_line": getattr(node, "end_lineno", node.lineno),
+                    "kind": "class" if isinstance(node, ast.ClassDef) else "function",
+                }
+
+    # 2. Multi-language regex fallback (.ts, .tsx, .js, .rs, .go)
+    def_re = re.compile(
+        rf"\b(?:function|class|fn|struct|interface|type|const|let|func)\s+{re.escape(target_name)}\b"
+    )
+    for ext in ("*.ts", "*.tsx", "*.js", "*.rs", "*.go"):
+        for src_file in root.rglob(ext):
+            if any(part in skip_dirs for part in src_file.parts):
+                continue
+            try:
+                for idx, line in enumerate(src_file.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+                    if def_re.search(line):
+                        return {
+                            "file": str(src_file.relative_to(root)),
+                            "start_line": idx,
+                            "end_line": idx,
+                            "kind": "symbol",
+                        }
+            except OSError:
+                continue
+
+    return None
+
+
+def _extract_symbol_from_action(action: str, project: str = ".") -> str | None:
+    """Extract a code symbol candidate from a natural-language action.
+
+    Candidates are tried in order: backticked, dotted, snake_case, CamelCase.
+    The first candidate that actually resolves to a definition in the
+    project wins; ``None`` means nothing in the workspace matched.
+    """
+    patterns = (
+        re.compile(r"`([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)`"),
+        re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*)\b"),
+        re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b"),
+        re.compile(r"\b([A-Z][A-Za-z0-9]*)\b"),
+    )
+    seen: set[str] = set()
+    for pattern in patterns:
+        for match in pattern.finditer(action):
+            candidate = match.group(1)
+            if candidate in seen:
+                continue
+            seen.add(candidate)
+            if _locate_symbol_in_project(candidate, project) is not None:
+                return candidate
+    return None
+
+
 async def _handle_code_edit(
     symbol: str,
     change: str,
     project: str = ".",
     fallback: bool = False,
+    *,
+    replacement: str | None = None,
 ) -> Result[ActionResult, VolitionError]:
-    """Handle semantic code editing via Serena."""
-    # Check if serena is available
-    serena_path = Path(__file__).parent / "serena"
-    if not serena_path.exists():
+    """Locate a symbol and prepare a semantic code edit (or return NOT_FOUND)."""
+    location = _locate_symbol_in_project(symbol, project)
+    if location is None:
         return Err(
             VolitionError(
-                message="Serena backend not available",
-                code=ExitCode.BACKEND_UNAVAILABLE,
+                message=f"Symbol not found: {symbol} in {Path(project).resolve()}",
+                code=ExitCode.RESOURCE_NOT_FOUND,
             )
         )
 
-    # TODO: Integrate with Serena's symbol editing tools
-    # For now, return a placeholder indicating the capability exists
+    _audit_log({
+        "action": "code_edit_locate",
+        "symbol": symbol,
+        "file": location["file"],
+        "lines": [location["start_line"], location["end_line"]],
+        "fallback": fallback,
+    })
+
+    # If an LLM provider is configured and fallback is requested, generate a concrete patch suggestion
+    suggestion: str | None = None
+    if replacement is not None:
+        # Deterministic local preview: unified diff over the located symbol range.
+        file_path = Path(project).resolve() / location["file"]
+        try:
+            lines = file_path.read_text(encoding="utf-8").splitlines()
+            orig_lines = lines[max(0, location["start_line"] - 1):location["end_line"]]
+            new_lines = replacement.splitlines()
+            diff = difflib.unified_diff(
+                orig_lines,
+                new_lines,
+                fromfile=f"a/{location['file']}",
+                tofile=f"b/{location['file']}",
+                lineterm="",
+            )
+            suggestion = "\n".join(diff)
+        except OSError:
+            suggestion = None
+    elif fallback:
+        file_path = Path(project).resolve() / location["file"]
+        try:
+            lines = file_path.read_text(encoding="utf-8").splitlines()
+            snippet = "\n".join(lines[max(0, location["start_line"] - 1):location["end_line"]])
+            llm_res = await _handle_llm_call(
+                f"Generate a minimal unified diff to apply this change to `{symbol}` "
+                f"in `{location['file']}`:\nChange: {change}\n\nCurrent code:\n```\n{snippet[:3000]}\n```",
+                tag="coding",
+            )
+            if llm_res.is_ok():
+                suggestion = llm_res.value.data.get("response")
+        except OSError:
+            pass
+
     return Ok(
         ActionResult(
             status="success",
             handler="code_edit",
-            summary=f"Would edit symbol '{symbol}' with change: {change}",
-            data={"symbol": symbol, "project": project, "fallback": fallback},
+            summary=(
+                f"Located {location['kind']} '{symbol}' at "
+                f"{location['file']}:{location['start_line']}-{location['end_line']}"
+            ),
+            data={
+                "symbol": symbol,
+                "file": location["file"],
+                "start_line": location["start_line"],
+                "end_line": location["end_line"],
+                "kind": location["kind"],
+                "change": change,
+                "mode": "locate_only",
+                "applied": False,
+                "patch_suggestion": suggestion,
+            },
         )
     )
 
@@ -524,32 +700,110 @@ async def cmd_act(
     confirm: bool = False,
     verbose: bool = False,
     dry_run: bool = False,
+    system2: bool = False,
+    no_recovery: bool = False,
 ) -> dict[str, Any]:
     """Execute a general action with automatic routing.
 
-    Uses the new classify → plan → validate → execute pipeline.
-    Falls back to legacy behavior on import failure.
+    Uses the Volition v7 pipeline: classify (+ trust-zone & completeness) →
+    optional System-2 deliberation → CASEL 6-mode policy (EMA-calibrated) →
+    DAG plan → 6-pass pre-flight → Safe-Continuation + EDGAR execution →
+    intention faithfulness check.
     """
     try:
-        from .classify import classify_intent, format_clarification
-        from .planner import build_plan, build_single_step_plan
-        from .preflight import preflight_validate
-        from .executor import execute_plan
-        from .handlers import register_defaults, register_handler, HandlerConfig
+        try:
+            from .classify import (
+                assess_information_completeness,
+                classify_intent,
+                escalate_to_system2,
+                format_clarification,
+            )
+            from .planner import build_plan, build_single_step_plan
+            from .preflight import preflight_validate
+            from .executor import execute_plan
+            from .handlers import get_handler, register_defaults, register_handler, HandlerConfig
+            from .policy import (
+                ExecutionMode,
+                RiskSignals,
+                calibrate_failure_prob,
+                estimate_scope_multiplier,
+                select_execution_mode,
+            )
+            from .self_model import check_prior_to_mention, verify_intention_faithfulness
+        except ImportError:
+            from classify import (
+                assess_information_completeness,
+                classify_intent,
+                escalate_to_system2,
+                format_clarification,
+            )
+            from planner import build_plan, build_single_step_plan
+            from preflight import preflight_validate
+            from executor import execute_plan
+            from handlers import get_handler, register_defaults, register_handler, HandlerConfig
+            from policy import (
+                ExecutionMode,
+                RiskSignals,
+                calibrate_failure_prob,
+                estimate_scope_multiplier,
+                select_execution_mode,
+            )
+            from self_model import check_prior_to_mention, verify_intention_faithfulness
 
         # Register default handlers and wire dispatch functions
         register_defaults()
         _wire_handler_dispatch()
 
-        # Step 1: Classify intent
+        # Step 1: Classify intent (System 1) + MuddleBench 2x2 completeness check
         classification = classify_intent(action)
         if handler:
             classification.selected = handler
             classification.above_threshold = True
+            if classification.confidence < 0.85:
+                classification.confidence = 0.85
 
-        # Step 2: Confidence gating (Constitution Rule 1)
-        if not classification.above_threshold:
-            result = format_clarification(classification)
+        # Optional AnyS1 System-2 deliberation on --system2 or low margin (<0.15)
+        system2_deliberation: dict[str, Any] | None = None
+        if system2 or (classification.above_threshold and classification.margin < 0.15 and not handler):
+            system2_deliberation = escalate_to_system2(action, classification)
+            rec_handler = system2_deliberation.get("recommended_handler")
+            if rec_handler and rec_handler != "clarification" and not handler:
+                classification.selected = rec_handler
+
+        selected_handler = (
+            classification.selected
+            if classification.selected != "clarification"
+            else (classification.candidates[0].handler if classification.candidates else "llm_call")
+        )
+        completeness = assess_information_completeness(selected_handler, action)
+
+        # Load empirical per-handler telemetry for SEAA behavioral inertia calibration
+        handler_stats: dict[str, Any] | None = None
+        try:
+            from shared.state_store import StateStore
+            handler_stats = StateStore.get_instance().get_handler_telemetry().get(selected_handler)
+        except Exception:
+            handler_stats = None
+
+        # Step 2: CASEL consequence-aware 6-mode execution policy
+        h_cfg = get_handler(selected_handler)
+        calibrated_p_fail = calibrate_failure_prob(classification.confidence, handler_stats)
+        signals = RiskSignals(
+            handler=selected_handler,
+            failure_prob=calibrated_p_fail,
+            base_consequence=h_cfg.base_consequence if h_cfg else 0.25,
+            reversibility=h_cfg.reversibility if h_cfg else "read",
+            scope_multiplier=estimate_scope_multiplier(action),
+            missing_critical_info=not completeness.info_complete,
+            requires_confirmation=bool(h_cfg.requires_confirmation) if h_cfg else False,
+            confirmed=confirm,
+        )
+        policy_decision = select_execution_mode(signals)
+
+        # Step 2b: Confidence gating (Rule 1) & CASEL non-direct modes
+        if not classification.above_threshold or policy_decision.mode == ExecutionMode.CLARIFY:
+            result = format_clarification(classification, completeness=completeness)
+            result["policy"] = policy_decision.to_dict()
             if verbose:
                 result["classification"] = {
                     "candidates": [
@@ -564,13 +818,31 @@ async def cmd_act(
                 }
             return result
 
+        if policy_decision.mode == ExecutionMode.ABSTAIN:
+            return {
+                "status": "abstained",
+                "handler": selected_handler,
+                "message": "Expected risk exceeds safe autonomous threshold; abstaining.",
+                "policy": policy_decision.to_dict(),
+                "action": action,
+            }
+
+        if policy_decision.mode == ExecutionMode.APPROVE and not confirm and not dry_run:
+            return {
+                "status": "approval_required",
+                "handler": selected_handler,
+                "message": f"Action requires explicit approval (--confirm): {policy_decision.rationale}",
+                "policy": policy_decision.to_dict(),
+                "action": action,
+            }
+
         # Step 3: Build plan
         # When user explicitly overrides handler, build a single-step plan
         # to honor the override instead of re-classifying via build_plan().
         if handler:
             plan = build_single_step_plan(action, classification)
         else:
-            plan = build_plan(action)
+            plan = build_plan(action, classification=classification)
 
         # Step 4: Pre-flight validation (Constitution Rule 3)
         preflight = preflight_validate(plan, confirm=confirm)
@@ -610,13 +882,15 @@ async def cmd_act(
                 result["preflight"] = preflight_summary
             return result
 
-        # Dry run: show plan without executing
-        if dry_run:
+        # Dry run (or CASEL sandbox preview without explicit --confirm): show plan without executing
+        if dry_run or (policy_decision.mode == ExecutionMode.SANDBOX and not confirm):
             result = {
-                "status": "dry_run",
+                "status": "dry_run" if dry_run else "sandbox_preview",
                 "plan_id": plan.plan_id,
                 "handler": classification.selected,
                 "confidence": round(classification.confidence, 3),
+                "policy": policy_decision.to_dict(),
+                "completeness": completeness.to_dict(),
                 "steps": [
                     {
                         "step_id": s.step_id,
@@ -639,6 +913,8 @@ async def cmd_act(
                         for c in classification.candidates
                     ]
                 }
+            if system2_deliberation is not None:
+                result["system2_deliberation"] = system2_deliberation
             return result
 
         # Propagate --confirm to security steps so execution dispatch
@@ -646,10 +922,45 @@ async def cmd_act(
         if confirm:
             for step in plan.steps:
                 if step.handler == "security":
-                    step.inputs["confirmed"] = True
+                    step.inputs["confirm"] = True
 
-        # Step 5: Execute plan
-        outcomes = await execute_plan(plan)
+        # CASEL VERIFY mode: explicit pre-execution capability & state freshness probe
+        verification_trace: dict[str, Any] | None = None
+        if policy_decision.mode == ExecutionMode.VERIFY:
+            live_caps = cmd_capabilities()
+            verification_trace = {
+                "verified_at": datetime.now(timezone.utc).isoformat(),
+                "handler": selected_handler,
+                "capabilities_checked": sorted(live_caps.keys()),
+                "preflight_status": preflight.status,
+            }
+
+        # Step 5: Check skill config right before live execution, then execute plan.
+        # Gates are per handler: a plan made only of local handlers (code_edit)
+        # needs zero API keys.
+        try:
+            from shared.config_check import check_skill_config
+            for handler in dict.fromkeys(step.handler for step in plan.steps):
+                cfg_status = check_skill_config("volition", capability=handler)
+                if not cfg_status.ready:
+                    return {
+                        "status": "error",
+                        "code": 78,
+                        "message": cfg_status.message,
+                        "handler": handler,
+                    }
+        except ImportError:
+            pass
+
+        outcomes = await execute_plan(
+            plan,
+            persist_effects=True,
+            recovery_budget=0 if no_recovery else 2,
+        )
+        faithfulness = verify_intention_faithfulness(plan, outcomes)
+        prior_to_mention = check_prior_to_mention(
+            plan, outcomes, recorded_at=plan.created,
+        )
 
         # Build response
         all_ok = all(o.status == "success" for o in outcomes)
@@ -657,7 +968,10 @@ async def cmd_act(
             "status": "success" if all_ok else "error",
             "handler": classification.selected,
             "confidence": round(classification.confidence, 3),
+            "policy": policy_decision.to_dict(),
             "plan_id": plan.plan_id,
+            "faithfulness": faithfulness,
+            "prior_to_mention": prior_to_mention,
             "outcomes": [
                 {
                     "step_id": o.step_id,
@@ -666,10 +980,15 @@ async def cmd_act(
                     "summary": o.output_summary,
                     "duration_ms": o.duration_ms,
                     "fallbacks_attempted": o.fallbacks_attempted,
+                    "data": o.data,
                 }
                 for o in outcomes
             ],
         }
+        if verification_trace is not None:
+            result["verification"] = verification_trace
+        if system2_deliberation is not None:
+            result["system2_deliberation"] = system2_deliberation
         if verbose:
             result["classification"] = {
                 "candidates": [
@@ -721,19 +1040,45 @@ async def _cmd_act_legacy(selected_handler: str, action: str) -> dict[str, Any]:
 
 def _wire_handler_dispatch() -> None:
     """Wire backend handler functions into the registry."""
-    from .handlers import register_handler, HandlerConfig, get_handler
+    try:
+        from .handlers import register_handler, HandlerConfig, get_handler
+    except ImportError:
+        from handlers import register_handler, HandlerConfig, get_handler
+
+    def _with_prior_context(action: str, inputs: dict[str, Any]) -> str:
+        prior = inputs.get("prior_output")
+        if not prior:
+            return action
+        if isinstance(prior, dict):
+            prior_text = prior.get("data", {}).get("response") or prior.get("summary") or json.dumps(prior, default=str)
+        else:
+            prior_text = str(prior)
+        return f"{action}\n\nContext from previous step:\n{str(prior_text)[:2000]}"
 
     async def _dispatch_code_edit(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
-        result = await _handle_llm_call(
-            f"Analyze this request and suggest specific code changes: {action}",
-            tag="coding",
-        )
+        project = inputs.get("project") or "."
+        symbol = inputs.get("symbol") or _extract_symbol_from_action(action, project)
+        if not symbol:
+            return {
+                "status": "error",
+                "code": ExitCode.RESOURCE_NOT_FOUND,
+                "message": f"No matching symbol located in workspace for: {action}",
+                "mode": "locate_only",
+                "applied": False,
+            }
+        result = await _handle_code_edit(symbol, action, project)
         if result.is_err():
-            return {"status": "error", "message": result.error.message}
+            return {
+                "status": "error",
+                "code": result.error.code,
+                "message": result.error.message,
+                "mode": "locate_only",
+                "applied": False,
+            }
         return asdict(result.value)
 
     async def _dispatch_llm_call(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
-        result = await _handle_llm_call(action)
+        result = await _handle_llm_call(_with_prior_context(action, inputs))
         if result.is_err():
             return {"status": "error", "message": result.error.message}
         return asdict(result.value)
@@ -745,7 +1090,7 @@ def _wire_handler_dispatch() -> None:
         return asdict(result.value)
 
     async def _dispatch_security(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
-        confirm = inputs.get("confirm", False)
+        confirm = bool(inputs.get("confirm") or inputs.get("confirmed"))
         result = await _handle_security_query(action, confirm=confirm)
         if result.is_err():
             return {"status": "error", "message": result.error.message}
@@ -754,7 +1099,6 @@ def _wire_handler_dispatch() -> None:
     # Wire dispatch functions into existing handlers
     for name, fn in [
         ("code_edit", _dispatch_code_edit),
-        ("text_edit", _dispatch_code_edit),  # text_edit fallback uses same fn
         ("llm_call", _dispatch_llm_call),
         ("web_search", _dispatch_web_search),
         ("security", _dispatch_security),
@@ -764,9 +1108,15 @@ def _wire_handler_dispatch() -> None:
             handler.dispatch_fn = fn
 
 
-async def cmd_edit(symbol: str, change: str, project: str = ".", fallback: bool = False) -> dict[str, Any]:
+async def cmd_edit(
+    symbol: str,
+    change: str,
+    project: str = ".",
+    fallback: bool = False,
+    replacement: str | None = None,
+) -> dict[str, Any]:
     """Execute semantic code edit."""
-    result = await _handle_code_edit(symbol, change, project, fallback)
+    result = await _handle_code_edit(symbol, change, project, fallback, replacement=replacement)
 
     if result.is_err():
         return {"status": "error", "code": result.error.code, "message": result.error.message}
@@ -805,12 +1155,14 @@ def cmd_capabilities() -> dict[str, Any]:
 
     capabilities: dict[str, CapabilityStatus] = {}
 
-    # Code editing (Serena)
-    serena_path = Path(__file__).parent / "serena"
+    # Code editing (AST symbol locator + optional LLM diff synthesis)
     capabilities["code_editing"] = CapabilityStatus(
-        status="available" if serena_path.exists() else "unavailable",
-        backend="serena",
-        details={"languages": ["python", "typescript", "rust", "go"]} if serena_path.exists() else {},
+        status="available",
+        backend="ast_symbol_locator",
+        details={
+            "languages": ["python", "typescript", "javascript", "rust", "go"],
+            "mode": "locate_and_plan",
+        },
     )
 
     # LLM consultation
@@ -881,6 +1233,8 @@ def _build_parser() -> argparse.ArgumentParser:
     act_parser.add_argument("--confirm", action="store_true", help="Confirm security actions")
     act_parser.add_argument("--verbose", action="store_true", help="Show full classification breakdown")
     act_parser.add_argument("--dry-run", action="store_true", help="Show plan without executing")
+    act_parser.add_argument("--system2", action="store_true", help="Force System-2 Toulmin deliberation on routing")
+    act_parser.add_argument("--no-recovery", action="store_true", help="Disable EDGAR bounded recovery (strict Rule 6 abort)")
 
     # edit command
     edit_parser = subparsers.add_parser("edit", help="Perform semantic code edit")
@@ -888,6 +1242,8 @@ def _build_parser() -> argparse.ArgumentParser:
     edit_parser.add_argument("change", help="Change to apply (natural language)")
     edit_parser.add_argument("--project", default=".", help="Project root directory")
     edit_parser.add_argument("--fallback", action="store_true", help="Allow text-based editing if LSP unavailable")
+    edit_parser.add_argument("--replacement", default=None,
+                             help="Replacement text for the located symbol (produces a local unified-diff preview)")
 
     # query command
     query_parser = subparsers.add_parser("query", help="Query external services")
@@ -899,6 +1255,31 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # capabilities command
     subparsers.add_parser("capabilities", help="List available capabilities")
+
+    # commit command (Bratman BDI persistent commitments)
+    commit_parser = subparsers.add_parser("commit", help="Manage persistent BDI commitments")
+    commit_sub = commit_parser.add_subparsers(dest="commit_action", required=True)
+
+    c_add = commit_sub.add_parser("add", help="Add an active commitment constraining future actions")
+    c_add.add_argument("goal", help="Commitment goal description")
+    c_add.add_argument("--allow-scope", nargs="*", default=[], help="Allowed scope tokens/paths for edits")
+    c_add.add_argument("--deny-scope", nargs="*", default=[], help="Denied scope tokens/paths")
+    c_add.add_argument("--forbid-handler", nargs="*", default=[], help="Forbidden handlers (e.g. security web_search)")
+    c_add.add_argument("--no-network", action="store_true", help="Block external network handlers")
+    c_add.add_argument("--expires", default=None, help="Optional ISO-8601 expiry timestamp")
+
+    commit_sub.add_parser("list", help="List active commitments")
+
+    c_rev = commit_sub.add_parser("revoke", help="Revoke an active commitment by ID")
+    c_rev.add_argument("commitment_id", help="Commitment ID (e.g. cmt-a1b2c3d4)")
+
+    c_ful = commit_sub.add_parser("fulfill", help="Mark an active commitment as fulfilled")
+    c_ful.add_argument("commitment_id", help="Commitment ID")
+
+    # self-model command (iAm.md evidence-backed capability self-model)
+    sm_parser = subparsers.add_parser("self-model", help="Inspect or refresh Volition's evidence-backed iAm.md self-model")
+    sm_parser.add_argument("--refresh", action="store_true", help="Write fresh iAm.md and iAm.json to state directory")
+    sm_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON snapshot instead of Markdown")
 
     return parser
 
@@ -915,13 +1296,15 @@ def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
 
-    # Check configuration before running
-    try:
-        sys.path.insert(0, str(Path(__file__).parent.parent.parent))
-        from shared.config_check import require_skill_config
-        require_skill_config("volition", output_format="json")
-    except ImportError:
-        pass  # shared module not available, skip check
+    # Check configuration upfront only for direct query commands;
+    # `act` runs classify, CASEL policy, and pre-flight before checking backend keys.
+    if args.command == "query" and args.service in ("llm", "web"):
+        try:
+            from shared.config_check import require_skill_config
+            capability = "llm_call" if args.service == "llm" else "web_search"
+            require_skill_config("volition", output_format="json", capability=capability)
+        except ImportError:
+            pass  # shared module not available, skip check
 
     try:
         if args.command == "act":
@@ -931,12 +1314,20 @@ def main() -> None:
                 confirm=args.confirm,
                 verbose=args.verbose,
                 dry_run=getattr(args, "dry_run", False),
+                system2=getattr(args, "system2", False),
+                no_recovery=getattr(args, "no_recovery", False),
             ))
-            code = result.get("code", ExitCode.SUCCESS if result.get("status") in ("success", "dry_run") else 1)
+            code = result.get(
+                "code",
+                ExitCode.SUCCESS if result.get("status") in ("success", "dry_run", "sandbox_preview") else 1,
+            )
             _output_json(result, code)
 
         elif args.command == "edit":
-            result = asyncio.run(cmd_edit(args.symbol, args.change, args.project, args.fallback))
+            result = asyncio.run(cmd_edit(
+                args.symbol, args.change, args.project, args.fallback,
+                replacement=getattr(args, "replacement", None),
+            ))
             code = result.get("code", ExitCode.SUCCESS if result.get("status") == "success" else 1)
             _output_json(result, code)
 
@@ -956,6 +1347,60 @@ def main() -> None:
         elif args.command == "capabilities":
             result = cmd_capabilities()
             _output_json(result, ExitCode.SUCCESS)
+
+        elif args.command == "commit":
+            try:
+                from .commitments import CommitmentStore
+            except ImportError:
+                from commitments import CommitmentStore
+
+            store = CommitmentStore()
+            if args.commit_action == "add":
+                cmt = store.add(
+                    args.goal,
+                    scope_allow=args.allow_scope,
+                    scope_deny=args.deny_scope,
+                    forbidden_handlers=args.forbid_handler,
+                    allow_external_network=not args.no_network,
+                    expires_at=args.expires,
+                )
+                _output_json({"status": "success", "commitment": cmt.to_dict()}, ExitCode.SUCCESS)
+            elif args.commit_action == "list":
+                active = [c.to_dict() for c in store.list_active()]
+                _output_json({"status": "success", "commitments": active}, ExitCode.SUCCESS)
+            elif args.commit_action == "revoke":
+                ok = store.revoke(args.commitment_id)
+                _output_json(
+                    {"status": "success" if ok else "error", "commitment_id": args.commitment_id, "revoked": ok},
+                    ExitCode.SUCCESS if ok else ExitCode.RESOURCE_NOT_FOUND,
+                )
+            elif args.commit_action == "fulfill":
+                ok = store.fulfill(args.commitment_id)
+                _output_json(
+                    {"status": "success" if ok else "error", "commitment_id": args.commitment_id, "fulfilled": ok},
+                    ExitCode.SUCCESS if ok else ExitCode.RESOURCE_NOT_FOUND,
+                )
+
+        elif args.command == "self-model":
+            try:
+                from .self_model import build_self_model, render_iam_markdown, write_self_model
+            except ImportError:
+                from self_model import build_self_model, render_iam_markdown, write_self_model
+
+            snapshot = build_self_model(capabilities=cmd_capabilities())
+            paths: dict[str, str] = {}
+            if args.refresh:
+                md_path, json_path = write_self_model(snapshot)
+                paths = {"markdown": str(md_path), "json": str(json_path)}
+
+            if args.as_json:
+                payload = {"status": "success", "self_model": snapshot.to_dict()}
+                if paths:
+                    payload["written"] = paths
+                _output_json(payload, ExitCode.SUCCESS)
+            else:
+                print(render_iam_markdown(snapshot))
+                sys.exit(ExitCode.SUCCESS)
 
     except KeyboardInterrupt:
         _output_json({"status": "error", "code": ExitCode.INVALID_INPUT, "message": "Interrupted"}, ExitCode.INVALID_INPUT)

@@ -62,3 +62,13 @@ class TestStrategySelection:
             epistemic=EpistemicState(position=AudiencePosition.AGREES),
         )
         assert select_strategy(audience) == DeliveryStrategy.DIRECT
+
+    def test_novice_asking_questions_gets_socratic(self) -> None:
+        audience = AudienceModel(
+            epistemic=EpistemicState(
+                position=AudiencePosition.NEUTRAL,
+                knowledge_level=KnowledgeLevel.NOVICE,
+            ),
+            signals=ConversationSignals(questions_asked=3),
+        )
+        assert select_strategy(audience) == DeliveryStrategy.SOCRATIC

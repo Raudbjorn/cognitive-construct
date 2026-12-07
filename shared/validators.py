@@ -116,7 +116,7 @@ class SkillMessageBus:
         for handler in handlers:
             try:
                 response = handler(message)
-                if response is not None and message.message_type == MessageType.REQUEST:
+                if response is not None and message.message_type != MessageType.EVENT:
                     return response
             except Exception:
                 # Synergies should fail silently (Requirement 8.5)
@@ -136,7 +136,7 @@ class SkillMessageBus:
                     response = await result
                 else:
                     response = result
-                if response is not None and message.message_type == MessageType.REQUEST:
+                if response is not None and message.message_type != MessageType.EVENT:
                     return response
             except Exception:
                 pass

@@ -51,6 +51,13 @@ try:
 except ImportError:
     _HAS_FLAGS = False
 
+try:
+    from shared.state_store import StateStore
+
+    _HAS_STATE_STORE = True
+except ImportError:
+    _HAS_STATE_STORE = False
+
 # Configuration
 WINDOW_SIZE = 200
 COLD_START_THRESHOLD = 50
@@ -76,10 +83,34 @@ class SourceProfiler:
     Computes effectiveness scores and weight adjustments.
     """
 
-    def __init__(self, window_size: int = WINDOW_SIZE) -> None:
+    def __init__(
+        self,
+        window_size: int = WINDOW_SIZE,
+        *,
+        persist: bool = False,
+        db_path: Path | None = None,
+    ) -> None:
         self._window_size = window_size
         # Key: (source, query_type) → deque of QueryRecord
         self._windows: dict[tuple[str, str], deque[QueryRecord]] = {}
+        self._store: Any = None
+
+        if (persist or db_path is not None) and _HAS_STATE_STORE:
+            try:
+                self._store = StateStore.get_instance(db_path) if db_path is None else StateStore(db_path)
+                self._load_persisted()
+            except Exception:
+                logger.debug("Failed to initialize persistent profiler store", exc_info=True)
+                self._store = None
+
+    def _load_persisted(self) -> None:
+        if not self._store:
+            return
+        for key, rows in self._store.load_profiler_samples(window_size=self._window_size).items():
+            dq: deque[QueryRecord] = deque(maxlen=self._window_size)
+            for row in rows:
+                dq.append(QueryRecord(**row))
+            self._windows[key] = dq
 
     def record(
         self,
@@ -106,6 +137,20 @@ class SourceProfiler:
                 empty=empty,
             )
         )
+        if self._store:
+            try:
+                self._store.record_profiler_sample(
+                    source,
+                    query_type,
+                    result_count=result_count,
+                    latency_ms=latency_ms,
+                    fusion_rank=fusion_rank,
+                    timeout=timeout,
+                    empty=empty,
+                    window_size=self._window_size,
+                )
+            except Exception:
+                logger.debug("Failed to persist profiler sample", exc_info=True)
 
     def get_metrics(self, source: str, query_type: str) -> dict[str, float]:
         """Get aggregated metrics for a source/query_type pair."""
@@ -184,6 +229,8 @@ class SourceProfiler:
             return None
         try:
             collector = FeedbackCollector.get_instance()
+            if hasattr(collector, "load_from_disk_sync"):
+                collector.load_from_disk_sync()
             scores = collector.get_source_scores()
             return scores.get(source)
         except Exception:

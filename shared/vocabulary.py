@@ -277,21 +277,36 @@ class Vocabulary:
         if _is_inflection_of_known(lower, self._known_terms):
             return None
 
-        # Check static misspellings table
+        # Stop words should never be "corrected" into tech terms
+        if lower in self._stop_words:
+            return None
+
+        # Check static misspellings table (O(1), safe for any length)
         static_correction = self._misspellings.get(lower)
         if static_correction:
             return static_correction
 
-        # Edit-distance fallback against known terms
-        max_dist = 1 if len(lower) <= 4 else 2
+        # Edit-distance fallback against known terms:
+        # Guard against false positives on short/common English words (e.g.,
+        # "best" -> "jest", "post" -> "aot", "dicts" -> "cicd").
+        if len(lower) < 5 or not lower.isalpha():
+            return None
+
+        max_dist = 1 if len(lower) <= 7 else 2
         best_match: str | None = None
         best_dist = max_dist + 1
 
         for known in sorted(self._known_terms):
+            # Never fuzzy-correct into short acronyms or multi-word phrases
+            if len(known) < 5 or " " in known:
+                continue
             # Quick length filter
             if abs(len(known) - len(lower)) > max_dist:
                 continue
             dist = levenshtein(lower, known)
+            # Distance-2 edits require matching first letter to avoid unrelated rewrites
+            if dist == 2 and known[0] != lower[0]:
+                continue
             if dist < best_dist or (dist == best_dist and (best_match is None or known < best_match)):
                 best_dist = dist
                 best_match = known

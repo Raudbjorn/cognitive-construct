@@ -473,6 +473,9 @@ class TestDegradation:
 
         creds = MagicMock()
         creds.validate.return_value = (False, "EXA_API_KEY not found")
+        creds.is_source_available = MagicMock(
+            side_effect=lambda source, _flags: (source in {"exa", "context7"}, None)
+        )
 
         with (
             patch("encyclopedia.Credentials.load", return_value=creds),

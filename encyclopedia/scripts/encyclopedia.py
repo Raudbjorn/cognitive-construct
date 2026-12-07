@@ -2,8 +2,8 @@
 """
 Encyclopedia Skill - Knowledge retrieval for the Cognitive Construct.
 
-Aggregates multiple knowledge sources (Context7, Exa, Perplexity, mcp-git-ingest)
-using native Python client libraries for backend queries.
+Aggregates multiple knowledge sources (Context7, Exa, Perplexity, and an
+offline local corpus) using native Python client libraries for backend queries.
 """
 from __future__ import annotations
 
@@ -33,6 +33,21 @@ from exaclient import ExaClient, WebSearchOptions, CodeSearchOptions
 from kagiclient import KagiClient
 from perplexity import PerplexityClient
 
+# Import-guarded Phase 1-2 modules (query pipeline + RRF fusion)
+try:
+    from shared.query_pipeline import QueryPipeline
+
+    _HAS_QUERY_PIPELINE = True
+except ImportError:
+    _HAS_QUERY_PIPELINE = False
+
+try:
+    from shared.fusion import RRFConfig, RRFEngine, get_source_weights
+
+    _HAS_FUSION = True
+except ImportError:
+    _HAS_FUSION = False
+
 # Import-guarded Phase 3-5 modules (graceful degradation)
 try:
     from source_health import HealthRegistry, HealthState
@@ -56,9 +71,19 @@ except ImportError:
     _HAS_PROFILER = False
 
 # Module-level singletons (lazy-initialized in execute_search)
+_query_pipeline: "QueryPipeline | None" = None
 _health_registry: "HealthRegistry | None" = None
 _semantic_cache: "SemanticCache | None" = None
 _source_profiler: "SourceProfiler | None" = None
+
+
+def _get_query_pipeline() -> "QueryPipeline | None":
+    global _query_pipeline
+    if not _HAS_QUERY_PIPELINE:
+        return None
+    if _query_pipeline is None:
+        _query_pipeline = QueryPipeline.default()
+    return _query_pipeline
 
 
 def _get_health_registry() -> "HealthRegistry | None":
@@ -66,7 +91,7 @@ def _get_health_registry() -> "HealthRegistry | None":
     if not _HAS_HEALTH:
         return None
     if _health_registry is None:
-        _health_registry = HealthRegistry()
+        _health_registry = HealthRegistry(persist=True)
     return _health_registry
 
 
@@ -85,7 +110,7 @@ def _get_source_profiler() -> "SourceProfiler | None":
     if not _HAS_PROFILER:
         return None
     if _source_profiler is None:
-        _source_profiler = SourceProfiler()
+        _source_profiler = SourceProfiler(persist=True)
     return _source_profiler
 
 # ---------------------------------------------------------------------------
@@ -94,11 +119,12 @@ def _get_source_profiler() -> "SourceProfiler | None":
 
 SKILL_DIR = Path(__file__).parent
 PROJECT_ROOT = SKILL_DIR.parent
+REPO_ROOT = PROJECT_ROOT.parent
 ENV_FILE = PROJECT_ROOT / ".env.local"
 ENCYCLOPEDIA_DIR = Path.home() / ".encyclopedia"
 CACHE_DIR = ENCYCLOPEDIA_DIR / "cache"
 SESSIONS_DIR = ENCYCLOPEDIA_DIR / "sessions"
-SOURCE_CONFIG_FILE = SKILL_DIR / "resources" / "source_config.json"
+SOURCE_CONFIG_FILE = PROJECT_ROOT / "resources" / "source_config.json"
 
 
 def load_source_config() -> dict[str, Any]:
@@ -106,18 +132,17 @@ def load_source_config() -> dict[str, Any]:
     default_config = {
         "sources": {
             "context7": {"priority": 100},
+            "local_corpus": {"priority": 95},
             "exa": {"priority": 80},
             "perplexity": {"priority": 70},
-            "mcp_git_ingest": {"priority": 60},
             "kagi": {"priority": 50},
             "searxng": {"priority": 40},
-            "codegraph": {"priority": 30},
         },
         "routing": {
             "library_docs": ["context7", "exa"],
             "general_search": ["exa", "perplexity"],
-            "code_context": ["mcp_git_ingest", "exa", "codegraph"],
-            "repository": ["mcp_git_ingest"],
+            "code_context": ["local_corpus", "exa"],
+            "repository": ["local_corpus"],
         },
         "deduplication": {"similarity_threshold": 0.85, "content_preview_length": 200},
         "timeouts": {"query_timeout_seconds": 10.0, "total_timeout_seconds": 30.0},
@@ -150,7 +175,7 @@ SOURCE_ROUTING = SOURCE_CONFIG.get("routing", {})
 SIMILARITY_THRESHOLD = SOURCE_CONFIG.get("deduplication", {}).get("similarity_threshold", 0.85)
 QUERY_TIMEOUT = SOURCE_CONFIG.get("timeouts", {}).get("query_timeout_seconds", 10.0)
 TOTAL_TIMEOUT = SOURCE_CONFIG.get("timeouts", {}).get("total_timeout_seconds", 30.0)
-OPTIONAL_SOURCES = {"kagi", "searxng", "codegraph"}
+OPTIONAL_SOURCES = {"kagi", "searxng"}
 
 
 class ErrorCode(Enum):
@@ -164,104 +189,6 @@ REPO_HINT_PATTERN = re.compile(r'repo:([a-zA-Z0-9_.\-]+/[a-zA-Z0-9_.\-]+)')
 TRUTHY = {"1", "true", "yes", "on"}
 
 # ---------------------------------------------------------------------------
-# Codegraph query expansion — bridge vocabulary gaps for Lucene fulltext
-# ---------------------------------------------------------------------------
-
-# Regex to split camelCase / PascalCase boundaries: "getUserData" → ["get", "User", "Data"]
-_CAMEL_SPLIT = re.compile(r'(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
-
-_CODE_SYNONYMS: dict[str, list[str]] = {
-    "auth": ["authentication", "login", "signin", "credentials", "authorize"],
-    "get": ["fetch", "retrieve", "load", "read", "query"],
-    "set": ["update", "write", "store", "save", "put"],
-    "delete": ["remove", "destroy", "drop", "purge", "erase"],
-    "create": ["new", "make", "build", "init", "generate", "add"],
-    "error": ["exception", "fault", "failure", "err"],
-    "config": ["configuration", "settings", "options", "preferences"],
-    "validate": ["verify", "check", "assert", "ensure"],
-    "search": ["find", "lookup", "locate", "discover", "match"],
-    "send": ["emit", "dispatch", "publish", "notify", "push"],
-    "parse": ["decode", "deserialize", "extract", "transform"],
-    "connect": ["open", "establish", "attach", "link"],
-    "cache": ["memoize", "buffer"],
-    "database": ["db", "repository", "persistence"],
-    "api": ["endpoint", "interface", "service", "rest"],
-    "route": ["path", "url", "handler"],
-    "async": ["concurrent", "parallel", "await", "promise", "future"],
-    "callback": ["handler", "listener", "hook", "delegate"],
-    "component": ["widget", "element", "module", "block"],
-    "render": ["display", "draw", "paint", "show"],
-    "middleware": ["interceptor", "filter"],
-    "test": ["spec", "expect"],
-    "log": ["trace", "debug", "record", "audit"],
-    "http": ["request", "response", "client"],
-    "user": ["account", "profile", "member"],
-    "serialize": ["encode", "marshal", "format", "dump"],
-}
-
-# Reverse index: any synonym → its family key + siblings
-_REVERSE_SYNONYMS: dict[str, set[str]] = {}
-for _key, _syns in _CODE_SYNONYMS.items():
-    _family = {_key, *_syns}
-    for _term in _family:
-        _REVERSE_SYNONYMS.setdefault(_term, set()).update(_family)
-
-
-def _tokenize_identifier(ident: str) -> list[str]:
-    """Split a code identifier into lowercase component words.
-
-    Handles camelCase, PascalCase, snake_case, kebab-case, and dot.case.
-
-    Args:
-        ident: A code identifier string.
-
-    Returns:
-        List of lowercase word tokens.
-    """
-    # Split on non-alphanumeric separators (underscore, hyphen, dot, etc.)
-    parts = re.split(r'[^a-zA-Z0-9]+', ident)
-    tokens: list[str] = []
-    for part in parts:
-        if not part:
-            continue
-        # Split camelCase / PascalCase
-        sub_parts = _CAMEL_SPLIT.split(part)
-        tokens.extend(sp.lower() for sp in sub_parts if sp)
-    return tokens
-
-
-def expand_codegraph_query(query: str) -> str:
-    """Expand a search query with code-aware synonyms for BM25 fulltext.
-
-    Pipeline:
-    1. Tokenize each word (split camelCase/snake_case identifiers)
-    2. Look up each token in the synonym map
-    3. Deduplicate and return space-separated terms (BM25 implicit OR)
-
-    Args:
-        query: Raw user search query.
-
-    Returns:
-        Space-separated query string with expanded terms.
-    """
-    raw_tokens: list[str] = []
-    for word in query.split():
-        raw_tokens.extend(_tokenize_identifier(word))
-
-    expanded: set[str] = set()
-    for token in raw_tokens:
-        expanded.add(token)
-        family = _REVERSE_SYNONYMS.get(token)
-        if family:
-            expanded.update(family)
-
-    if not expanded:
-        return query
-
-    return " ".join(sorted(expanded))
-
-
-# ---------------------------------------------------------------------------
 # Utilities
 # ---------------------------------------------------------------------------
 
@@ -273,17 +200,22 @@ def ensure_dirs() -> None:
 
 
 def load_env_local() -> dict[str, str]:
-    """Load environment variables from .env.local file."""
+    """Load environment variables from encyclopedia/.env.local and repo root .env.local.
+
+    Uses setdefault so explicit caller environment variables always take precedence.
+    """
     env_vars: dict[str, str] = {}
-    if ENV_FILE.exists():
-        with open(ENV_FILE) as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    key, _, value = line.partition("=")
-                    value = value.strip().strip("\"'")
-                    env_vars[key.strip()] = value
-                    os.environ[key.strip()] = value
+    for env_path in (ENV_FILE, REPO_ROOT / ".env.local"):
+        if env_path.exists():
+            with open(env_path) as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        key, _, value = line.partition("=")
+                        key = key.strip()
+                        value = value.strip().strip("\"'")
+                        env_vars.setdefault(key, value)
+                        os.environ.setdefault(key, value)
     return env_vars
 
 
@@ -312,15 +244,20 @@ def output_error(code: ErrorCode, message: str) -> None:
     output_json({"status": "error", "code": code.value, "message": message}, code.value)
 
 
-def get_cache_key(query: str, source: str) -> str:
-    """Generate cache key for a query."""
-    content = f"{source}:{query}"
+def get_cache_key(query: str, source: str, query_type: str = "") -> str:
+    """Generate cache key for a query isolated by source and query_type (Rule 4)."""
+    content = f"{source}:{query_type}:{query}" if query_type else f"{source}:{query}"
     return hashlib.sha256(content.encode()).hexdigest()[:16]
 
 
-def get_cached(query: str, source: str, max_age: timedelta = timedelta(hours=1)) -> dict | None:
+def get_cached(
+    query: str,
+    source: str,
+    max_age: timedelta = timedelta(hours=1),
+    query_type: str = "",
+) -> dict | None:
     """Get cached response if available and not expired."""
-    cache_key = get_cache_key(query, source)
+    cache_key = get_cache_key(query, source, query_type)
     cache_file = CACHE_DIR / f"{cache_key}.json"
 
     if cache_file.exists():
@@ -335,10 +272,10 @@ def get_cached(query: str, source: str, max_age: timedelta = timedelta(hours=1))
     return None
 
 
-def set_cache(query: str, source: str, data: dict) -> None:
+def set_cache(query: str, source: str, data: dict, query_type: str = "") -> None:
     """Cache a response."""
     ensure_dirs()
-    cache_key = get_cache_key(query, source)
+    cache_key = get_cache_key(query, source, query_type)
     cache_file = CACHE_DIR / f"{cache_key}.json"
 
     with open(cache_file, "w") as f:
@@ -357,7 +294,6 @@ class FeatureFlags:
             "context7": parse_bool_env("ENCYCLOPEDIA_ENABLE_CONTEXT7", True),
             "kagi": parse_bool_env("ENCYCLOPEDIA_ENABLE_KAGI", False),
             "searxng": parse_bool_env("ENCYCLOPEDIA_ENABLE_SEARXNG", False),
-            "codegraph": parse_bool_env("ENCYCLOPEDIA_ENABLE_CODEGRAPH", False),
         }
 
     def enabled(self, source: str) -> bool:
@@ -372,7 +308,6 @@ class Credentials:
     context7_key: str | None = None
     kagi_key: str | None = None
     searxng_url: str | None = None
-    cgcli_db_url: str | None = None
 
     @classmethod
     def load(cls) -> "Credentials":
@@ -384,7 +319,6 @@ class Credentials:
             context7_key=os.environ.get("CONTEXT7_API_KEY"),
             kagi_key=os.environ.get("KAGI_API_KEY"),
             searxng_url=os.environ.get("SEARXNG_URL"),
-            cgcli_db_url=os.environ.get("CGCLI_DB_URL"),
         )
 
     def has_any_search(self) -> bool:
@@ -401,8 +335,8 @@ class Credentials:
             return False, "feature_disabled"
 
         if source == "context7":
-            # Context7 works without API key (rate limited)
-            return True, None
+            # context7client hard-requires CONTEXT7_API_KEY
+            return bool(self.context7_key), None if self.context7_key else "missing_credentials"
         if source == "exa":
             return bool(self.exa_key), "missing_credentials"
         if source == "perplexity":
@@ -411,18 +345,15 @@ class Credentials:
             return bool(self.kagi_key), "missing_credentials"
         if source == "searxng":
             return bool(self.searxng_url), "missing_credentials"
-        if source == "codegraph":
-            # cgcli uses embedded SurrealDB — no external credentials needed
-            return True, None
-        if source == "mcp_git_ingest":
-            # Always available (uses HTTP)
+        if source == "local_corpus":
+            # Local SQLite FTS5 index — no external credentials needed
             return True, None
         return False, "unknown_source"
 
     def get_available_sources(self, feature_flags: FeatureFlags | None = None) -> list[str]:
         """Get list of sources with valid credentials and enabled flags."""
         available = []
-        for source in KNOWN_SOURCES | {"mcp_git_ingest"}:
+        for source in KNOWN_SOURCES:
             ok, _ = self.is_source_available(source, feature_flags)
             if ok:
                 available.append(source)
@@ -502,13 +433,16 @@ class SearchResult:
     metadata: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        return {
+        data: dict[str, Any] = {
             "title": self.title,
             "content": self.content[:500] if len(self.content) > 500 else self.content,
             "url": self.url,
             "source": self.source,
             "relevance": self.relevance,
         }
+        if "fused_from" in self.metadata:
+            data["metadata"] = {"fused_from": self.metadata["fused_from"]}
+        return data
 
 
 def deduplicate_results(results: list[SearchResult]) -> list[SearchResult]:
@@ -674,32 +608,72 @@ async def query_context7(query: str, creds: Credentials) -> list[SearchResult]:
     results: list[SearchResult] = []
 
     # Check cache
-    cached = get_cached(query, "context7")
+    cached = get_cached(query, "context7", query_type="library_docs")
     if cached:
-        return [SearchResult(**r) for r in cached]  # source already in cached data
+        return [SearchResult(**r) for r in cached]
 
     client = Context7Client(api_key=creds.context7_key)
     search_result = await client.search_library(query)
 
     if search_result.is_err():
-        return results
+        raise RuntimeError(f"Context7 search failed: {search_result.error.message}")
 
-    for match in search_result.value.results[:3]:
-        results.append(SearchResult(
-            title=match.title or query,
-            content=match.description or "",
-            url=f"https://context7.com{match.id}",
-            source="context7",
-            relevance=0.9 if match.benchmark_score and match.benchmark_score > 70 else 0.7,
-            metadata={
-                "library_id": match.id,
-                "snippets": match.total_snippets,
-                "trust_score": match.trust_score,
-            }
-        ))
+    matches = search_result.value.results[:3]
+    # Fetch actual documentation snippets for the top matched library
+    if matches:
+        top = matches[0]
+        try:
+            docs_result = await client.get_docs(top.id, topic=query, limit=3)
+            if docs_result.is_ok():
+                doc_val = docs_result.value
+                if hasattr(doc_val, "snippets") and doc_val.snippets:
+                    for snip in doc_val.snippets[:3]:
+                        title = getattr(snip, "code_title", None) or getattr(snip, "breadcrumb", None) or top.title or query
+                        desc = getattr(snip, "code_description", None) or getattr(snip, "content", None) or ""
+                        code_blocks = getattr(snip, "code_list", [])
+                        code_preview = "\n".join(
+                            f"```{cb.language}\n{cb.code}\n```" for cb in code_blocks[:2]
+                        )
+                        body = "\n\n".join(part for part in (desc, code_preview) if part)
+                        if body:
+                            results.append(SearchResult(
+                                title=f"{top.title}: {title}",
+                                content=body,
+                                url=f"https://context7.com{top.id}",
+                                source="context7",
+                                relevance=0.95,
+                                metadata={"library_id": top.id, "type": "docs_snippet"},
+                            ))
+                elif hasattr(doc_val, "content") and doc_val.content:
+                    results.append(SearchResult(
+                        title=f"{top.title} documentation",
+                        content=doc_val.content,
+                        url=f"https://context7.com{top.id}",
+                        source="context7",
+                        relevance=0.95,
+                        metadata={"library_id": top.id, "type": "docs_text"},
+                    ))
+        except Exception:
+            logger.debug("Context7 get_docs failed for %s; falling back to library summaries", top.id, exc_info=True)
+
+    # Include library catalog entries (or fallback if get_docs returned nothing)
+    if not results:
+        for match in matches:
+            results.append(SearchResult(
+                title=match.title or query,
+                content=match.description or "",
+                url=f"https://context7.com{match.id}",
+                source="context7",
+                relevance=0.9 if match.benchmark_score and match.benchmark_score > 70 else 0.7,
+                metadata={
+                    "library_id": match.id,
+                    "snippets": match.total_snippets,
+                    "trust_score": match.trust_score,
+                },
+            ))
 
     if results:
-        set_cache(query, "context7", [r.to_dict() for r in results])
+        set_cache(query, "context7", [r.to_dict() for r in results], query_type="library_docs")
     return results
 
 
@@ -712,30 +686,31 @@ async def query_exa(query: str, creds: Credentials) -> list[SearchResult]:
 
     cached = get_cached(query, "exa")
     if cached:
-        return [SearchResult(**r) for r in cached]  # source already in cached data
+        return [SearchResult(**r) for r in cached]
 
     client = ExaClient(api_key=creds.exa_key)
     search_result = await client.web_search(query, WebSearchOptions(num_results=5))
 
-    if search_result.is_ok():
-        context = search_result.value.context
-        if context:
-            results.append(SearchResult(
-                title=f"Exa: {query[:50]}",
-                content=context,
-                source="exa",
-                relevance=0.8,
-            ))
-            # Also include individual results if available
-            for item in search_result.value.response.results[:3]:
-                if item.text:
-                    results.append(SearchResult(
-                        title=item.title or "Exa Result",
-                        content=item.text[:500],
-                        url=item.url,
-                        source="exa",
-                        relevance=item.score or 0.7,
-                    ))
+    if search_result.is_err():
+        raise RuntimeError(f"Exa search failed: {search_result.error.message}")
+
+    context = search_result.value.context
+    if context:
+        results.append(SearchResult(
+            title=f"Exa: {query[:50]}",
+            content=context,
+            source="exa",
+            relevance=0.8,
+        ))
+        for item in search_result.value.response.results[:3]:
+            if item.text:
+                results.append(SearchResult(
+                    title=item.title or "Exa Result",
+                    content=item.text[:500],
+                    url=item.url,
+                    source="exa",
+                    relevance=item.score or 0.7,
+                ))
 
     if results:
         set_cache(query, "exa", [r.to_dict() for r in results])
@@ -749,26 +724,28 @@ async def query_exa_code(query: str, creds: Credentials) -> list[SearchResult]:
     if not creds.exa_key:
         return results
 
-    cached = get_cached(query, "exa_code")
+    cached = get_cached(query, "exa_code", query_type="code_context")
     if cached:
-        return [SearchResult(**r) for r in cached]  # source already in cached data
+        return [SearchResult(**r) for r in cached]
 
     client = ExaClient(api_key=creds.exa_key)
     search_result = await client.code_search(query, CodeSearchOptions(tokens=5000))
 
-    if search_result.is_ok():
-        content = search_result.value.content
-        if content:
-            results.append(SearchResult(
-                title=f"Exa Code: {query[:50]}",
-                content=content[:2000],
-                source="exa",
-                relevance=0.85,
-                metadata={"type": "code"}
-            ))
+    if search_result.is_err():
+        raise RuntimeError(f"Exa code search failed: {search_result.error.message}")
+
+    content = search_result.value.content
+    if content:
+        results.append(SearchResult(
+            title=f"Exa Code: {query[:50]}",
+            content=content[:2000],
+            source="exa",
+            relevance=0.85,
+            metadata={"type": "code"},
+        ))
 
     if results:
-        set_cache(query, "exa_code", [r.to_dict() for r in results])
+        set_cache(query, "exa_code", [r.to_dict() for r in results], query_type="code_context")
     return results
 
 
@@ -779,25 +756,27 @@ async def query_perplexity(query: str, creds: Credentials) -> list[SearchResult]
     if not creds.perplexity_key:
         return results
 
-    cached = get_cached(query, "perplexity")
+    cached = get_cached(query, "perplexity", query_type="general_search")
     if cached:
-        return [SearchResult(**r) for r in cached]  # source already in cached data
+        return [SearchResult(**r) for r in cached]
 
     client = PerplexityClient(api_key=creds.perplexity_key)
     ask_result = await client.ask(query)
 
-    if ask_result.is_ok():
-        content = ask_result.value
-        if content:
-            results.append(SearchResult(
-                title=f"Perplexity: {query[:50]}",
-                content=content,
-                source="perplexity",
-                relevance=0.85,
-            ))
+    if ask_result.is_err():
+        raise RuntimeError(f"Perplexity search failed: {ask_result.error.message}")
+
+    content = ask_result.value
+    if content:
+        results.append(SearchResult(
+            title=f"Perplexity: {query[:50]}",
+            content=content,
+            source="perplexity",
+            relevance=0.85,
+        ))
 
     if results:
-        set_cache(query, "perplexity", [r.to_dict() for r in results])
+        set_cache(query, "perplexity", [r.to_dict() for r in results], query_type="general_search")
     return results
 
 
@@ -808,7 +787,7 @@ async def query_kagi(query: str, creds: Credentials) -> list[SearchResult]:
     if not creds.kagi_key:
         return results
 
-    cached = get_cached(query, "kagi")
+    cached = get_cached(query, "kagi", query_type="general_search")
     if cached:
         return [SearchResult(**r) for r in cached]
 
@@ -835,301 +814,82 @@ async def query_kagi(query: str, creds: Credentials) -> list[SearchResult]:
     else:
         # Fallback to search API (requires beta access)
         search_result = await client.search(query, limit=5)
-        if search_result.is_ok():
-            for item in search_result.value.results[:5]:
-                results.append(SearchResult(
-                    title=item.title,
-                    content=item.snippet,
-                    url=item.url,
-                    source="kagi",
-                    relevance=0.75,
-                ))
+        if search_result.is_err():
+            err_msg = fastgpt_result.error.message if fastgpt_result.is_err() else search_result.error.message
+            raise RuntimeError(f"Kagi search failed: {err_msg}")
+        for item in search_result.value.results[:5]:
+            results.append(SearchResult(
+                title=item.title,
+                content=item.snippet,
+                url=item.url,
+                source="kagi",
+                relevance=0.75,
+            ))
 
     if results:
-        set_cache(query, "kagi", [r.to_dict() for r in results])
+        set_cache(query, "kagi", [r.to_dict() for r in results], query_type="general_search")
     return results
 
 
-def _build_codegraph_result(rec: dict) -> SearchResult:
-    """Build a SearchResult from a codegraph record dict."""
-    node_type = rec.get("type") or "Code"
-    name = rec.get("name") or ""
-    path = rec.get("path") or ""
-    line = rec.get("line") or 0
-    source = rec.get("source") or ""
-    docstring = rec.get("docstring") or ""
-
-    content_parts: list[str] = []
-    if docstring:
-        content_parts.append(docstring.strip())
-    if source:
-        src_lines = source.split("\n")
-        preview = "\n".join(src_lines[:30])
-        if len(src_lines) > 30:
-            preview += f"\n... ({len(src_lines) - 30} more lines)"
-        content_parts.append(f"```\n{preview}\n```")
-
-    content = "\n\n".join(content_parts) if content_parts else f"{node_type} {name}"
-
-    metadata: dict[str, Any] = {"type": node_type, "path": path, "line": line}
-    if "fulltext_score" in rec:
-        metadata["fulltext_score"] = rec["fulltext_score"]
-    if "vector_score" in rec:
-        metadata["vector_score"] = rec["vector_score"]
-
-    return SearchResult(
-        title=f"[{node_type}] {name} ({path}:{line})",
-        content=content,
-        source="codegraph",
-        relevance=rec.get("combined_score", rec.get("fulltext_score", 0.0)),
-        metadata=metadata,
-    )
-
-
-async def _fulltext_search(client: Any, search_term: str, limit: int = 20) -> list[dict]:
-    """Run BM25 fulltext search via cgcli's SurrealDB backend."""
-    hits: list[dict] = []
-    try:
-        result = await client._db_manager.query(
-            """
-            SELECT node_type, name, path, line_number, source, docstring,
-                   search::score(1) AS score
-            FROM node
-            WHERE (name @1@ $query OR source @1@ $query OR docstring @1@ $query)
-            ORDER BY score DESC
-            LIMIT $limit;
-            """,
-            {"query": search_term, "limit": limit},
-        )
-        rows = result if isinstance(result, list) else []
-        for rec in rows:
-            if not isinstance(rec, dict):
-                continue
-            hits.append({
-                "type": rec.get("node_type", "Code"),
-                "name": rec.get("name", ""),
-                "path": rec.get("path", ""),
-                "line": rec.get("line_number", 0),
-                "source": rec.get("source", ""),
-                "docstring": rec.get("docstring", ""),
-                "fulltext_score": rec.get("score") or 0.0,
-            })
-    except Exception:
-        logger.debug("Fulltext search failed for %r", search_term, exc_info=True)
-    return hits
-
-
-async def _vector_search(client: Any, query: str, limit: int = 20) -> list[dict]:
-    """Run vector similarity search via cgcli's HNSW index."""
-    try:
-        result = await client.vector_search(query, limit=limit)
-        if result.is_err():
-            return []
-
-        hits: list[dict] = []
-        for sr in result.value:
-            hits.append({
-                "type": sr.search_type or "Code",
-                "name": sr.name,
-                "path": sr.file_path,
-                "line": sr.line_number,
-                "source": sr.source or "",
-                "docstring": sr.docstring or "",
-                "vector_score": sr.relevance_score,
-            })
-        return hits
-    except Exception:
-        logger.debug("Vector search failed for %r", query, exc_info=True)
-        return []
-
-
-def _merge_candidates(
-    fulltext_hits: list[dict],
-    vector_hits: list[dict],
-) -> list[SearchResult]:
-    """Dedup and merge fulltext + vector hits with weighted scoring.
-
-    Dedup key: ``(name, path, line)``.
-    Weight: ``0.4 * norm_fulltext + 0.6 * norm_vector``.
-    """
-    # Index by identity key
-    merged: dict[tuple, dict] = {}
-
-    # Normalize fulltext scores to [0, 1]
-    max_ft = max((h["fulltext_score"] for h in fulltext_hits), default=1.0) or 1.0
-    for h in fulltext_hits:
-        key = (h["name"], h["path"], h["line"])
-        entry = merged.setdefault(key, {**h, "fulltext_score": 0.0, "vector_score": 0.0})
-        entry["fulltext_score"] = h["fulltext_score"] / max_ft
-
-    for h in vector_hits:
-        key = (h["name"], h["path"], h["line"])
-        if key in merged:
-            merged[key]["vector_score"] = h["vector_score"]
-        else:
-            merged[key] = {**h, "fulltext_score": 0.0, "vector_score": h["vector_score"]}
-
-    # Compute combined score
-    for entry in merged.values():
-        entry["combined_score"] = (
-            0.4 * entry["fulltext_score"] + 0.6 * entry["vector_score"]
-        )
-
-    ranked = sorted(merged.values(), key=lambda e: e["combined_score"], reverse=True)
-    return [_build_codegraph_result(e) for e in ranked]
-
-
-def _rerank_candidates(
-    query: str,
-    candidates: list[SearchResult],
-    top_k: int = 10,
-) -> list[SearchResult]:
-    """Re-score candidates with the cross-encoder model."""
-    if not candidates:
-        return []
-
-    try:
-        from cgcli.embeddings import rerank
-
-        docs = [
-            {"title": c.title, "content": c.content[:500], "text": f"{c.title} {c.content[:500]}"}
-            for c in candidates
-        ]
-        scored = rerank(query, docs, text_key="text", top_k=top_k)
-
-        reranked: list[SearchResult] = []
-        for doc, score in scored:
-            # Find the original candidate by title match
-            for c in candidates:
-                if c.title == doc["title"]:
-                    reranked.append(SearchResult(
-                        title=c.title,
-                        content=c.content,
-                        url=c.url,
-                        source=c.source,
-                        relevance=float(score),
-                        metadata={**c.metadata, "rerank_score": float(score)},
-                    ))
-                    break
-        return reranked
-
-    except (ImportError, Exception):
-        return candidates[:top_k]
-
-
-async def query_codegraph(
-    query: str,
-    creds: Credentials,
-    *,
-    expand: bool = True,
-    use_vectors: bool = True,
-    use_reranking: bool = True,
-) -> list[SearchResult]:
-    """Query code graph via hybrid fulltext + vector search.
-
-    Pipeline:
-    1. Fulltext BM25 search with optional synonym expansion
-    2. Vector similarity search (if ``use_vectors``)
-    3. Merge and deduplicate candidates with weighted scoring
-    4. Cross-encoder reranking (if ``use_reranking``)
-
-    Args:
-        query: Raw search query.
-        creds: Credentials (cgcli_db_url optional, defaults to embedded DB).
-        expand: Expand query with code-aware synonyms before fulltext search.
-        use_vectors: Enable vector similarity search.
-        use_reranking: Enable cross-encoder reranking.
-    """
+async def query_searxng(query: str, creds: Credentials) -> list[SearchResult]:
+    """Query self-hosted SearXNG instance using native client."""
     results: list[SearchResult] = []
 
-    cached = get_cached(query, "codegraph")
+    if not creds.searxng_url:
+        return results
+
+    cached = get_cached(query, "searxng", query_type="general_search")
     if cached:
         return [SearchResult(**r) for r in cached]
 
-    search_term = expand_codegraph_query(query) if expand else query
+    from searxng import search_async as searxng_search_async
 
-    try:
-        from cgcli import CodeGraphClient
+    search_result = await searxng_search_async(
+        query, limit=5, base_url=creds.searxng_url, timeout=QUERY_TIMEOUT
+    )
+    if search_result.is_err():
+        raise RuntimeError(f"SearXNG search failed: {search_result.error.message}")
 
-        client = CodeGraphClient(db_url=creds.cgcli_db_url)
-        conn_result = await client.connect()
-        if conn_result.is_err():
-            return results
-
-        try:
-            # 1. Fulltext BM25 search with expanded query
-            ft_hits = await _fulltext_search(client, search_term, limit=20)
-
-            # 2. Vector search with original query (not expanded)
-            vec_hits = await _vector_search(client, query, limit=20) if use_vectors else []
-
-            # 3. Merge and deduplicate
-            if vec_hits:
-                merged = _merge_candidates(ft_hits, vec_hits)
-            else:
-                # Fulltext-only: normalize scores and build results
-                max_ft = max((h["fulltext_score"] for h in ft_hits), default=1.0) or 1.0
-                for h in ft_hits:
-                    h["combined_score"] = h["fulltext_score"] / max_ft
-                merged = [_build_codegraph_result(h) for h in ft_hits]
-
-            # 4. Cross-encoder reranking
-            if use_reranking and len(merged) > 1:
-                results = _rerank_candidates(query, merged, top_k=10)
-            else:
-                results = merged[:10]
-        finally:
-            await client.close()
-
-    except ImportError:
-        logger.debug("cgcli dependencies not installed — codegraph search unavailable")
-    except Exception:
-        logger.warning("Codegraph query failed", exc_info=True)
+    for item in search_result.value.results[:5]:
+        results.append(SearchResult(
+            title=item.title or "SearXNG Result",
+            content=item.content or "",
+            url=item.url,
+            source="searxng",
+            relevance=0.75,
+        ))
 
     if results:
-        set_cache(query, "codegraph", [r.to_dict() for r in results])
+        set_cache(query, "searxng", [r.to_dict() for r in results], query_type="general_search")
     return results
 
 
-async def query_git_ingest(repo_path: str, query: str) -> list[SearchResult]:
-    """Query mcp-git-ingest for repository analysis.
+def query_local_corpus(
+    query: str,
+    limit: int = 10,
+    root: str | None = None,
+) -> list[SearchResult]:
+    """Search the locally indexed corpus with SQLite FTS5 (fully offline)."""
+    from shared.state_store import StateStore
 
-    Uses HTTP API to fetch repository structure.
-    """
-    import httpx
+    store = StateStore.get_instance()
+    hits = store.search_local_documents(query, limit=limit, root=root)
 
     results: list[SearchResult] = []
-
-    # Parse repo path
-    repo_match = re.match(r'(?:github\.com/)?([^/]+/[^/]+)', repo_path)
-    if not repo_match:
-        return results
-
-    repo = repo_match.group(1)
-    repo_url = f"https://github.com/{repo}"
-
-    # Use gitingest API for repo summary
-    try:
-        async with httpx.AsyncClient(timeout=QUERY_TIMEOUT) as client:
-            # Try gitingest.com API
-            response = await client.get(
-                f"https://gitingest.com/{repo}",
-                headers={"Accept": "text/plain"},
-                follow_redirects=True,
-            )
-            if response.status_code == 200:
-                content = response.text[:3000]
-                results.append(SearchResult(
-                    title=f"{repo} - Repository Analysis",
-                    content=content,
-                    url=repo_url,
-                    source="mcp_git_ingest",
-                    relevance=0.8,
-                    metadata={"repo": repo}
-                ))
-    except Exception:
-        pass
-
+    for hit in hits:
+        results.append(SearchResult(
+            title=hit.get("title") or hit.get("path", ""),
+            content=hit.get("snippet") or "",
+            url=hit.get("path"),
+            source="local_corpus",
+            relevance=abs(float(hit.get("bm25_score", 0.0))),
+            metadata={
+                "path": hit.get("path"),
+                "root": hit.get("root"),
+                "kind": hit.get("kind"),
+                "indexed_at": hit.get("indexed_at"),
+            },
+        ))
     return results
 
 
@@ -1143,8 +903,6 @@ async def execute_search(
     limit: int = 5,
     *,
     expand: bool = True,
-    use_vectors: bool = True,
-    use_reranking: bool = True,
     verbose: bool = False,
     dry_run: bool = False,
 ) -> dict:
@@ -1165,29 +923,41 @@ async def execute_search(
     degradation = DegradationTracker()
     verbose_data: dict[str, Any] = {} if verbose else {}
 
-    # Validate credentials
-    valid, msg = creds.validate()
-    if not valid:
-        return {
-            "status": "error",
-            "code": ErrorCode.CONFIG_ERROR.value,
-            "message": msg,
-            "degraded": True,
-            "degradation": degradation.summary(),
-        }
-
-    # --- Step 1: Query analysis ---
-    query_type = classify_query(query)
-    repo_hint, cleaned_query = extract_repo_hint(query)
-    effective_query = cleaned_query or query
+    # --- Step 1: Query preprocessing & classification (Phase 1) ---
+    pipeline = _get_query_pipeline()
+    processed = pipeline.process(query) if pipeline else None
+    if processed is not None:
+        query_type = processed.query_type
+        repo_hint = processed.repo_hint
+        effective_query = processed.text_for_embedding or processed.cleaned_query or query
+        keyword_query = (
+            processed.expanded.expanded_text
+            if (expand and processed.expanded.was_expanded)
+            else effective_query
+        )
+    else:
+        query_type = classify_query(query)
+        repo_hint, cleaned_query = extract_repo_hint(query)
+        effective_query = cleaned_query or query
+        keyword_query = effective_query
 
     if verbose:
-        verbose_data["query_analysis"] = {
+        qa: dict[str, Any] = {
             "original": query,
             "effective": effective_query,
             "query_type": query_type,
             "repo_hint": repo_hint,
         }
+        if processed is not None:
+            qa["corrections"] = [
+                f"{c.original} → {c.corrected}" for c in processed.corrections
+            ]
+            qa["expansions"] = [
+                g for g in processed.expanded.term_groups if len(g) > 1
+            ]
+            if processed.suggestions:
+                qa["suggestions"] = processed.suggestions
+        verbose_data["query_analysis"] = qa
 
     # --- Step 2: Semantic cache check (Phase 4) ---
     cache = _get_semantic_cache()
@@ -1236,20 +1006,6 @@ async def execute_search(
         else:
             degradation.add_missing(source, reason or "unavailable", is_optional_source(source))
 
-    # Special handling for repo-dependent sources
-    if repo_hint is None:
-        if "mcp_git_ingest" in target_sources:
-            target_sources.remove("mcp_git_ingest")
-        if "mcp_git_ingest" in routed_sources:
-            degradation.add_missing(
-                "mcp_git_ingest",
-                "repository hint missing (use repo:owner/name)",
-                is_optional_source("mcp_git_ingest"),
-            )
-    else:
-        if "mcp_git_ingest" not in target_sources and "mcp_git_ingest" in routed_sources:
-            target_sources.append("mcp_git_ingest")
-
     # --- Phase 3: Filter by circuit breaker health ---
     registry = _get_health_registry()
     if registry:
@@ -1279,16 +1035,8 @@ async def execute_search(
             "health": registry.get_all_statuses() if registry else {},
         }
 
-    if not target_sources:
-        return {
-            "status": "error",
-            "code": ErrorCode.BACKEND_UNAVAILABLE.value,
-            "message": "No search sources available",
-            "degraded": degradation.is_degraded,
-            "degradation": degradation.summary(),
-        }
-
     # --- Dry-run: return analysis without executing queries ---
+    # Runs before any credential gate so it works fully offline.
     if dry_run:
         resp = {
             "status": "dry_run",
@@ -1302,6 +1050,27 @@ async def execute_search(
         if verbose:
             resp["verbose"] = verbose_data
         return resp
+
+    # --- Credential validation (skipped for purely local corpora) ---
+    if "local_corpus" not in target_sources and sources != ["local_corpus"]:
+        valid, msg = creds.validate()
+        if not valid:
+            return {
+                "status": "error",
+                "code": ErrorCode.CONFIG_ERROR.value,
+                "message": msg,
+                "degraded": True,
+                "degradation": degradation.summary(),
+            }
+
+    if not target_sources:
+        return {
+            "status": "error",
+            "code": ErrorCode.BACKEND_UNAVAILABLE.value,
+            "message": "No search sources available",
+            "degraded": degradation.is_degraded,
+            "degradation": degradation.summary(),
+        }
 
     # --- Step 4: Get weights (Phase 5: adaptive or static) ---
     profiler = _get_source_profiler()
@@ -1320,18 +1089,15 @@ async def execute_search(
             if query_type == "code_context":
                 coro = query_exa_code(effective_query, creds)
             else:
-                coro = query_exa(effective_query, creds)
+                coro = query_exa(keyword_query, creds)
         elif source == "perplexity":
             coro = query_perplexity(effective_query, creds)
         elif source == "kagi":
-            coro = query_kagi(effective_query, creds)
-        elif source == "codegraph":
-            coro = query_codegraph(
-                effective_query, creds,
-                expand=expand, use_vectors=use_vectors, use_reranking=use_reranking,
-            )
-        elif source == "mcp_git_ingest" and repo_hint:
-            coro = query_git_ingest(repo_hint, effective_query)
+            coro = query_kagi(keyword_query, creds)
+        elif source == "searxng":
+            coro = query_searxng(keyword_query, creds)
+        elif source == "local_corpus":
+            coro = asyncio.to_thread(query_local_corpus, effective_query, limit * 2)
         else:
             continue
         task = asyncio.create_task(run_source_task(source, coro))
@@ -1413,8 +1179,50 @@ async def execute_search(
             "degradation": degradation.summary(),
         }
 
-    # --- Step 7: Compress/fuse results ---
-    results = compress_for_context(results, query, max_results=limit)
+    # --- Step 7: Fuse results via RRF (Phase 2) with graceful fallback ---
+    used_rrf = False
+    if _HAS_FUSION and per_source_results:
+        try:
+            weights = dict(source_weights) if source_weights else dict(get_source_weights(query_type))
+            # Ensure every responding source has a positive weight (e.g., fallback sources)
+            for s in per_source_results:
+                if weights.get(s, 0.0) <= 0.0:
+                    weights[s] = 0.25
+
+            def _dedup_key(r: SearchResult) -> str:
+                if r.url:
+                    return r.url.rstrip("/").lower()
+                return f"{r.source}:{r.title.strip().lower()}"
+
+            engine = RRFEngine(RRFConfig(k=60, normalize_scores=True, max_results=limit))
+            fused = engine.fuse_sources(
+                source_results=per_source_results,
+                source_weights=weights,
+                key_fn=_dedup_key,
+                score_fn=lambda r: r.relevance,
+            )
+            if fused:
+                fused_results: list[SearchResult] = []
+                for rank_idx, fr in enumerate(fused):
+                    item = fr.item
+                    item.relevance = round(fr.score, 4)
+                    item.metadata = {**item.metadata, "fused_from": fr.sources}
+                    fused_results.append(item)
+                results = fused_results
+                used_rrf = True
+                if verbose:
+                    verbose_data["fusion"] = {
+                        "method": "rrf",
+                        "weights": weights,
+                        "per_source_results": {s: len(r) for s, r in per_source_results.items()},
+                    }
+        except Exception:
+            logger.debug("RRF fusion failed, falling back to priority compression", exc_info=True)
+
+    if not used_rrf:
+        results = compress_for_context(results, effective_query, max_results=limit)
+        if verbose:
+            verbose_data["fusion"] = {"method": "fallback_compression"}
 
     # --- Step 8: Store in semantic cache (Phase 4) ---
     result_dicts = [r.to_dict() for r in results]
@@ -1476,34 +1284,33 @@ async def execute_lookup(topic: str, version: str | None = None) -> dict:
 
 
 async def execute_code(repo_path: str, query: str, depth: str = "shallow") -> dict:
-    """Analyze a code repository."""
-    # Parse and validate repo path
-    repo_match = re.match(r'(?:github\.com/)?([^/]+/[^/]+)', repo_path)
-    if not repo_match:
+    """Analyze a code repository from the local corpus."""
+    local_path = Path(repo_path).expanduser()
+    if not local_path.exists():
         return {
             "status": "error",
-            "code": ErrorCode.CONFIG_ERROR.value,
-            "message": f"Invalid repository path: {repo_path}"
+            "code": ErrorCode.NOT_FOUND.value,
+            "message": (
+                f"Local path not found: {repo_path}. Clone locally and run "
+                "'encyclopedia.py index <path>'"
+            ),
         }
 
-    repo = repo_match.group(1)
-    results = await query_git_ingest(repo_path, query)
+    root = str(local_path.resolve())
+    index_local_directory(local_path)
+    results = query_local_corpus(query, limit=20, root=root)
 
     if not results:
         return {
             "status": "error",
             "code": ErrorCode.NOT_FOUND.value,
-            "message": f"Could not analyze repository: {repo}"
+            "message": f"Could not analyze repository: {repo_path}",
         }
 
-    # Combine results
-    analysis_parts = []
-    for r in results:
-        analysis_parts.append(f"## {r.title}\n\n{r.content}")
-
+    analysis_parts = [f"## {r.title}\n\n{r.content}" for r in results]
     return {
         "status": "success",
-        "repository": repo,
+        "repository": root,
         "depth": depth,
         "analysis": "\n\n---\n\n".join(analysis_parts),
         "metadata": results[0].metadata if results else {}
@@ -1520,8 +1327,6 @@ def handle_search(
     limit: int,
     *,
     expand: bool = True,
-    use_vectors: bool = True,
-    use_reranking: bool = True,
     verbose: bool = False,
     dry_run: bool = False,
 ) -> None:
@@ -1534,7 +1339,7 @@ def handle_search(
     source_list = [s.strip().lower() for s in source_list] if source_list else None
     result = asyncio.run(execute_search(
         sanitized, source_list, limit,
-        expand=expand, use_vectors=use_vectors, use_reranking=use_reranking,
+        expand=expand,
         verbose=verbose, dry_run=dry_run,
     ))
     output_json(result, result.get("code", 0))
@@ -1562,16 +1367,84 @@ def handle_code(repo_path: str, query: str, depth: str) -> None:
     output_json(result, result.get("code", 0))
 
 
-async def _get_codegraph_client():
-    """Create and connect a CodeGraphClient."""
-    from cgcli import CodeGraphClient
+def index_local_directory(path: Path, *, force: bool = False) -> dict[str, Any]:
+    """Index a local directory into the SQLite FTS5 local corpus.
 
-    creds = Credentials.load()
-    client = CodeGraphClient(db_url=creds.cgcli_db_url)
-    result = await client.connect()
-    if result.is_err():
-        output_error(ErrorCode.BACKEND_UNAVAILABLE, f"SurrealDB connection failed: {result.error.message}")
-    return client
+    Pure stdlib: walks the tree, reads text files, and stores them through
+    ``StateStore.upsert_local_document``. No network, no external packages.
+    """
+    import ast
+    import hashlib
+
+    from shared.state_store import StateStore
+
+    root = str(path.resolve())
+    store = StateStore.get_instance()
+    if force:
+        store.delete_local_root(root)
+
+    extensions = {
+        ".py", ".md", ".ts", ".tsx", ".js", ".rs", ".go",
+        ".json", ".toml", ".yaml", ".yml",
+    }
+    skip_dirs = {
+        ".git", "node_modules", "__pycache__", ".venv", "venv",
+        "target", "dist", ".ruff_cache", ".pytest_cache",
+    }
+    max_bytes = 256 * 1024
+
+    indexed = 0
+    skipped = 0
+    for dirpath, dirnames, filenames in os.walk(path):
+        dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+        for filename in filenames:
+            file_path = Path(dirpath) / filename
+            if file_path.suffix not in extensions:
+                continue
+            try:
+                if file_path.stat().st_size > max_bytes:
+                    skipped += 1
+                    continue
+                content = file_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                skipped += 1
+                continue
+
+            # Prepend top-level symbols so symbol queries rank strongly.
+            symbols: list[str] = []
+            if file_path.suffix == ".py":
+                try:
+                    tree = ast.parse(content)
+                    symbols = [
+                        node.name for node in tree.body
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                    ]
+                except SyntaxError:
+                    pass
+
+            title = file_path.name
+            body = content
+            if symbols:
+                title = f"{file_path.name} ({', '.join(symbols[:20])})"
+                body = f"# symbols: {', '.join(symbols)}\n\n{content}"
+
+            store.upsert_local_document(
+                root=root,
+                path=str(file_path),
+                kind=file_path.suffix.lstrip("."),
+                title=title,
+                content=body,
+                sha256=hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            )
+            indexed += 1
+
+    return {
+        "status": "success",
+        "root": root,
+        "indexed": indexed,
+        "skipped": skipped,
+        "documents": len(store.list_local_roots()),
+    }
 
 
 def handle_index(path_str: str, dependency: bool, force: bool, *, no_embed: bool = False) -> None:
@@ -1580,69 +1453,31 @@ def handle_index(path_str: str, dependency: bool, force: bool, *, no_embed: bool
     if not repo_path.exists():
         output_error(ErrorCode.CONFIG_ERROR, f"Path does not exist: {repo_path}")
 
-    if no_embed:
-        os.environ["CODEGRAPH_SKIP_EMBEDDINGS"] = "1"
-
-    async def _run() -> None:
-        client = await _get_codegraph_client()
-        try:
-            if force:
-                await client.delete_repository(str(repo_path))
-
-            result = await client.index_repository(str(repo_path), as_dependency=dependency)
-            if result.is_ok():
-                output_json({"status": "success", **result.value})
-            else:
-                output_json(
-                    {"status": "error", "code": ErrorCode.INTERNAL_ERROR.value, "message": result.error.message},
-                    ErrorCode.INTERNAL_ERROR.value,
-                )
-        finally:
-            await client.close()
-
-    asyncio.run(_run())
+    output_json(index_local_directory(repo_path, force=force))
 
 
 def handle_index_list() -> None:
     """Handle the index-list command."""
+    from shared.state_store import StateStore
 
-    async def _run() -> None:
-        client = await _get_codegraph_client()
-        try:
-            result = await client.list_repositories()
-            if result.is_ok():
-                repos = [{"name": r.name, "path": r.path, "is_dependency": r.is_dependency} for r in result.value]
-                output_json({"status": "success", "repositories": repos})
-            else:
-                output_json(
-                    {"status": "error", "code": ErrorCode.INTERNAL_ERROR.value, "message": result.error.message},
-                    ErrorCode.INTERNAL_ERROR.value,
-                )
-        finally:
-            await client.close()
-
-    asyncio.run(_run())
+    roots = StateStore.get_instance().list_local_roots()
+    output_json({
+        "status": "success",
+        "repositories": [
+            {"name": r["root"], "path": r["root"], "documents": r["documents"],
+             "last_indexed_at": r["last_indexed_at"]}
+            for r in roots
+        ],
+    })
 
 
 def handle_index_delete(path_str: str) -> None:
     """Handle the index-delete command."""
+    from shared.state_store import StateStore
+
     repo_path = Path(path_str).resolve()
-
-    async def _run() -> None:
-        client = await _get_codegraph_client()
-        try:
-            result = await client.delete_repository(str(repo_path))
-            if result.is_ok():
-                output_json({"status": "success", "path": str(repo_path), "deleted": True})
-            else:
-                output_json(
-                    {"status": "error", "code": ErrorCode.INTERNAL_ERROR.value, "message": result.error.message},
-                    ErrorCode.INTERNAL_ERROR.value,
-                )
-        finally:
-            await client.close()
-
-    asyncio.run(_run())
+    deleted = StateStore.get_instance().delete_local_root(str(repo_path))
+    output_json({"status": "success", "path": str(repo_path), "deleted": deleted > 0})
 
 
 # ---------------------------------------------------------------------------
@@ -1671,26 +1506,14 @@ Examples:
     search_parser.add_argument("query", help="Search query")
     search_parser.add_argument(
         "--sources",
-        help="Comma-separated list of sources (context7,exa,perplexity,kagi,searxng,codegraph,mcp_git_ingest)"
+        help="Comma-separated list of sources (context7,local_corpus,exa,perplexity,kagi,searxng)"
     )
     search_parser.add_argument("--limit", type=int, default=5, help="Maximum results (default: 5)")
     search_parser.add_argument(
         "--no-expand",
         action="store_true",
         default=False,
-        help="Disable codegraph query expansion (synonym/identifier splitting)",
-    )
-    search_parser.add_argument(
-        "--no-vectors",
-        action="store_true",
-        default=False,
-        help="Disable vector similarity search for codegraph",
-    )
-    search_parser.add_argument(
-        "--no-rerank",
-        action="store_true",
-        default=False,
-        help="Disable cross-encoder reranking for codegraph",
+        help="Disable synonym expansion of the query",
     )
     search_parser.add_argument(
         "--verbose",
@@ -1712,13 +1535,13 @@ Examples:
 
     # CODE command
     code_parser = subparsers.add_parser("code", help="Analyze a code repository")
-    code_parser.add_argument("repo_path", help="Repository path (github.com/owner/repo or owner/repo)")
+    code_parser.add_argument("repo_path", help="Local path to a repository or directory")
     code_parser.add_argument("query", help="Question about the repository")
     code_parser.add_argument("--depth", choices=["shallow", "deep"], default="shallow",
                             help="Analysis depth (default: shallow)")
 
     # INDEX command
-    index_parser = subparsers.add_parser("index", help="Index a local repository into the code graph")
+    index_parser = subparsers.add_parser("index", help="Index a local directory into the local corpus")
     index_parser.add_argument("path", help="Path to repository or directory")
     index_parser.add_argument("--dependency", action="store_true", help="Mark as dependency code")
     index_parser.add_argument("--force", action="store_true", help="Re-index (deletes existing data first)")
@@ -1733,12 +1556,41 @@ Examples:
 
     args = parser.parse_args()
 
-    # Check configuration before running
+    # Check configuration only for commands that require external search keys.
+    # A local corpus (or a dry run) needs zero keys.
+    requested_sources = {
+        s.strip().lower() for s in (getattr(args, "sources", None) or "").split(",") if s.strip()
+    }
+    local_corpus_available = False
     try:
-        from shared.config_check import require_skill_config
-        require_skill_config("encyclopedia")
-    except ImportError:
-        pass  # shared module not available, skip check
+        from shared.state_store import StateStore
+
+        list_roots = getattr(StateStore.get_instance(), "list_local_roots", None)
+        local_corpus_available = bool(list_roots and list_roots())
+    except Exception:
+        local_corpus_available = False
+
+    needs_config = (
+        (args.command == "search"
+         and not args.dry_run
+         and "local_corpus" not in requested_sources
+         and not local_corpus_available)
+        or args.command == "lookup"
+    )
+    if needs_config:
+        try:
+            from shared.config_check import require_skill_config
+            if args.command == "lookup":
+                require_skill_config(
+                    "encyclopedia", output_format="json",
+                    required_any=("CONTEXT7_API_KEY", "EXA_API_KEY"),
+                )
+            else:
+                require_skill_config(
+                    "encyclopedia", output_format="json", capability="search"
+                )
+        except ImportError:
+            pass  # shared module not available, skip check
 
     # Ensure directories exist
     ensure_dirs()
@@ -1748,8 +1600,6 @@ Examples:
         handle_search(
             args.query, args.sources, args.limit,
             expand=not args.no_expand,
-            use_vectors=not args.no_vectors,
-            use_reranking=not args.no_rerank,
             verbose=args.verbose,
             dry_run=args.dry_run,
         )

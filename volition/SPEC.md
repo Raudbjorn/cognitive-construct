@@ -4,9 +4,9 @@
 > to choose our response. In our response lies our growth and our freedom."
 > — Viktor Frankl
 
-**Version:** 0.1.0-draft
-**Status:** Design
-**Depends on:** `shared.embeddings`, `shared.fusion` *(added in current cycle, not yet committed)*, `shared.events`, `shared.membrane`, `shared.synergies`, `shared.feedback`
+**Version:** 7.0.0
+**Status:** Implemented (P0–P2 Verified)
+**Depends on:** `shared.embeddings`, `shared.fusion`, `shared.events`, `shared.membrane`, `shared.synergies`, `shared.feedback`, `shared.state_store`
 
 ---
 
@@ -921,3 +921,19 @@ around the existing handler functions without modifying them.
 
 This means each phase can be shipped, tested, and observed independently.
 There is no big-bang cutover.
+
+---
+
+## 9. Volition v7.0.0 Executive Function Architecture
+
+Volition v7 evolves the v6 semantic router into a full executive-function loop grounded in 2025–2026 agent safety and control literature:
+
+| Subsystem | Module(s) | Literature Basis & Invariant |
+|---|---|---|
+| **CASEL 6-Mode Consequence Policy** | `policy.py`, `handlers.py` | Per-step expected cost minimization over `{direct, verify, sandbox, clarify, approve, abstain}` gated by reversibility (`read`, `reversible`, `compensable`, `irreversible`) and EMA-calibrated $\hat{p}_t$ (`arXiv:2610.36570v2`, `arXiv:2609.17331v1`). No trajectory risk budgets. |
+| **MuddleBench 2×2 & Frame Rejection** | `classify.py` | Distinguishes surface ambiguity from missing decision-critical slots (`g_t=1`), exposing `distribution_margin` and `frame_rejection_options: ["none_of_the_above", "escalate_system2"]` (`arXiv:2612.05041v1`). |
+| **Trust-Zone S1 & System-2 Escalation** | `classify.py`, `skill_miner.py` | Isolates untrusted tool output from System-1 routing (`S1-Evo`, `arXiv:2611.16937v2`), runs offline Rhetoric Toulmin deliberation on low margin / `--system2`, and supports opt-in `SKILL.md` prototype mining (`AnyS1`, `arXiv:2611.23751v1`). |
+| **Persistent BDI Commitments & PrivacyFlow** | `commitments.py`, `preflight.py`, `state_store.py` | SQLite WAL commitments enforce cross-turn constraints in Pass 5 (`arXiv:2509.16784v1`); Pass 6 traces DAG sensitivity propagation to block secret egress (`arXiv:2610.40714v1`). |
+| **Safe Continuation & Hard Taint Gate** | `executor.py`, `state_store.py` | Deterministic `effect_id` idempotency, `pre_state_hash` optimistic concurrency (`STALE_STATE_CONFLICT`), and deterministic postcondition checks (`corrupted`, `stale`, `fabricated_success`, Python AST syntax, non-empty search) hard-block tainted data (`arXiv:2612.02524v1`, `arXiv:2612.04866v1`). |
+| **EDGAR Graph + Fact-Ledger Recovery** | `recovery.py`, `planner.py`, `executor.py` | Preserves verified read observations in `fact_ledger`, blocks duplicate retries with `TabuList`, and runs budget-gated scoped recovery for `read`/`reversible` steps while keeping Constitution Rule 6 hard-abort for `irreversible` steps (`arXiv:2612.05065v1`). |
+| **Living `iAm.md` & Intention Faithfulness** | `self_model.py`, `volition.py` | Generates telemetry-grounded `iAm.md`/`iAm.json` and runs post-execution intention-vs-outcome faithfulness auditing to detect drift or confabulation (`arXiv:2610.10962v1`, `arXiv:2601.01828v1`). |

@@ -15,7 +15,10 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from .classify import ClassificationResult, IntentPrototype, classify_intent
+try:
+    from .classify import ClassificationResult, DEFAULT_PROTOTYPES, IntentPrototype, classify_intent
+except ImportError:
+    from classify import ClassificationResult, DEFAULT_PROTOTYPES, IntentPrototype, classify_intent
 
 
 # ---------------------------------------------------------------------------
@@ -67,8 +70,22 @@ class ActionOutcome:
 # Conjunction splitting
 # ---------------------------------------------------------------------------
 
-_CONJUNCTION_PATTERN = re.compile(
-    r"\b(?:and then|then|after that|followed by|and)\b",
+_SEQUENCE_CONJUNCTION_PATTERN = re.compile(
+    r"\b(?:and then|then|after that|followed by)\b",
+    re.IGNORECASE,
+)
+
+# Action verbs that signal a new clause after "and" (prevents splitting noun
+# phrases like "refactor auth and logging" or "explain async and await").
+_ACTION_VERBS = (
+    "refactor", "edit", "modify", "add", "remove", "fix", "update", "change",
+    "rename", "extract", "implement", "rewrite", "improve", "secure", "apply",
+    "explain", "analyze", "review", "suggest", "consult", "summarize", "describe",
+    "search", "find", "lookup", "check", "verify", "test", "run", "scan",
+    "enumerate", "audit", "write", "create", "delete", "clean", "deploy",
+)
+_AND_VERB_PATTERN = re.compile(
+    r"\band\s+(?=(?:" + "|".join(_ACTION_VERBS) + r")\b)",
     re.IGNORECASE,
 )
 
@@ -76,10 +93,19 @@ _CONJUNCTION_PATTERN = re.compile(
 def split_compound_action(action: str) -> list[str]:
     """Split a compound action into sub-actions using conjunction detection.
 
-    Simple deterministic splitting per SPEC Q3: no LLM decomposition.
+    Splits unconditionally on explicit sequencing markers ('and then', 'then',
+    'after that', 'followed by') and splits on 'and' only when followed by an
+    action verb, preserving noun phrases like 'refactor auth and logging'.
     """
-    parts = _CONJUNCTION_PATTERN.split(action)
-    cleaned = [p.strip() for p in parts if p.strip()]
+    if not action or not action.strip():
+        return [action]
+
+    segments = _SEQUENCE_CONJUNCTION_PATTERN.split(action)
+    parts: list[str] = []
+    for seg in segments:
+        parts.extend(_AND_VERB_PATTERN.split(seg))
+
+    cleaned = [p.strip(" ,;") for p in parts if p.strip(" ,;")]
     return cleaned if cleaned else [action]
 
 
@@ -130,6 +156,51 @@ def topological_sort(steps: list[PlanStep]) -> list[PlanStep]:
     return result
 
 
+def ancestor_subgraph(steps: list[PlanStep], target_step_id: str) -> set[str]:
+    """Return target_step_id plus all transitive upstream dependency step IDs.
+
+    Used by EDGAR dependency-scoped rollback so unaffected completed branches
+    and their verified facts are preserved.
+    """
+    step_map = {s.step_id: s for s in steps}
+    if target_step_id not in step_map:
+        return set()
+
+    visited: set[str] = {target_step_id}
+    queue: deque[str] = deque([target_step_id])
+    while queue:
+        sid = queue.popleft()
+        step = step_map.get(sid)
+        if step is None:
+            continue
+        for dep in step.depends_on:
+            if dep in step_map and dep not in visited:
+                visited.add(dep)
+                queue.append(dep)
+    return visited
+
+
+def descendant_subgraph(steps: list[PlanStep], source_step_id: str) -> set[str]:
+    """Return all downstream step IDs transitively depending on source_step_id."""
+    children: dict[str, list[str]] = {s.step_id: [] for s in steps}
+    for s in steps:
+        for dep in s.depends_on:
+            if dep in children:
+                children[dep].append(s.step_id)
+
+    if source_step_id not in children:
+        return set()
+
+    visited: set[str] = set()
+    queue: deque[str] = deque(children[source_step_id])
+    while queue:
+        sid = queue.popleft()
+        if sid not in visited:
+            visited.add(sid)
+            queue.extend(children.get(sid, []))
+    return visited
+
+
 # ---------------------------------------------------------------------------
 # Input resolution
 # ---------------------------------------------------------------------------
@@ -174,8 +245,6 @@ def build_single_step_plan(
     prototypes: tuple[IntentPrototype, ...] | None = None,
 ) -> ActionPlan:
     """Build a single-step plan wrapping the classified handler."""
-    from .classify import DEFAULT_PROTOTYPES
-
     if prototypes is None:
         prototypes = DEFAULT_PROTOTYPES
 
@@ -209,8 +278,6 @@ def build_multi_step_plan(
     data dependencies. Callers should use build_plan() which auto-detects
     single vs multi-step.
     """
-    from .classify import DEFAULT_PROTOTYPES
-
     if prototypes is None:
         prototypes = DEFAULT_PROTOTYPES
 
@@ -251,20 +318,24 @@ def build_plan(
     action: str,
     prototypes: tuple[IntentPrototype, ...] | None = None,
     threshold: float | None = None,
+    *,
+    classification: ClassificationResult | None = None,
 ) -> ActionPlan:
     """Top-level plan builder: auto-detects single vs multi-step.
 
     If the action contains conjunctions ("and then", "then", etc.),
     builds a multi-step plan. Otherwise, builds a single-step plan.
+
+    Pass ``classification`` to reuse an existing classification result
+    instead of classifying the action a second time.
     """
     sub_actions = split_compound_action(action)
     if len(sub_actions) > 1:
         return build_multi_step_plan(action, prototypes, threshold)
 
-    from .classify import DEFAULT_PROTOTYPES
-
     if prototypes is None:
         prototypes = DEFAULT_PROTOTYPES
 
-    classification = classify_intent(action, prototypes, threshold)
+    if classification is None:
+        classification = classify_intent(action, prototypes, threshold)
     return build_single_step_plan(action, classification, prototypes)

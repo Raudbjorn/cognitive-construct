@@ -50,6 +50,7 @@ except ImportError:
 try:
     from shared.events import EventType, create_event
     from shared.membrane import get_membrane
+    from shared.state_store import publish_event
 
     _HAS_EVENTS = True
 except ImportError:
@@ -325,11 +326,12 @@ class SemanticCache:
         try:
             membrane = get_membrane("encyclopedia")
             if membrane and membrane.can_emit(EventType.ENCYCLOPEDIA_CACHE_HIT):
-                create_event(
+                event = create_event(
                     event_type=EventType.ENCYCLOPEDIA_CACHE_HIT,
                     source_skill="encyclopedia",
                     payload={"query": query, "hit_count": hit_count},
                 )
+                publish_event(event, membrane=membrane)
         except Exception:
             logger.debug("Failed to emit ENCYCLOPEDIA_CACHE_HIT for query=%r", query, exc_info=True)
 
@@ -339,10 +341,11 @@ class SemanticCache:
         try:
             membrane = get_membrane("encyclopedia")
             if membrane and membrane.can_emit(EventType.ENCYCLOPEDIA_CACHE_MISS):
-                create_event(
+                event = create_event(
                     event_type=EventType.ENCYCLOPEDIA_CACHE_MISS,
                     source_skill="encyclopedia",
                     payload={"query": query},
                 )
+                publish_event(event, membrane=membrane)
         except Exception:
             logger.debug("Failed to emit ENCYCLOPEDIA_CACHE_MISS for query=%r", query, exc_info=True)

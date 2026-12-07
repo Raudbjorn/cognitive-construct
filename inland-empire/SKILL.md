@@ -203,7 +203,7 @@ python3 scripts/inland_empire.py stats
       "graph": {"status": "available", "mode": "local"},
       "semantic": {"status": "available", "mode": "hosted"},
       "session": {"status": "available", "entries": 42},
-      "voice": {"status": "available", "model": "mercury-small", "provider": "inception"}
+      "voice": {"status": "available", "model": "gpt-4o-mini", "provider": "https://api.openai.com/v1"}
     }
   }
 }

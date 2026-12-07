@@ -1,0 +1,6 @@
+arXiv Search and Retrieval Skill (literature-search-arxiv) Notification
+Timestamp: 2026-12-06T23:21:04Z
+
+User notified to:
+1. Check the arXiv API Terms of Use at: https://info.arxiv.org/help/api/index.html
+2. Always check the license of individual papers retrieved by the skill for any restrictions.

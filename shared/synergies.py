@@ -80,6 +80,16 @@ def rhetoric_request_context(query: str, session_id: Optional[str] = None) -> Op
             source=response.payload.get("source", "encyclopedia"),
             cached=response.payload.get("cached", False)
         )
+
+    # Cross-process fallback: check persisted cache directly when CLI runs separately
+    cached_results = _get_encyclopedia_cache(query)
+    if cached_results:
+        return ContextLookupResult(
+            query=query,
+            results=cached_results[:3],
+            source="encyclopedia_cache",
+            cached=True,
+        )
     return None
 
 
@@ -165,6 +175,25 @@ def volition_log_action(
 
     # Also write to local log as backup
     _write_action_log(entry)
+
+    # Persist to shared Blackboard StateStore so Inland Empire can observe across processes
+    try:
+        from .events import EventType, create_event
+        from .state_store import publish_event
+
+        event = create_event(
+            event_type=EventType.ACTION_COMPLETED,
+            source_skill="volition",
+            payload={
+                "action_type": entry.action_type,
+                "description": entry.description,
+                "metadata": entry.metadata,
+            },
+            correlation_id=session_id,
+        )
+        publish_event(event)
+    except Exception:
+        pass
 
     return True
 

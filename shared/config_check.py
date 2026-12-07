@@ -30,56 +30,44 @@ EX_CONFIG = 78
 # Project root (cognitive-construct/)
 PROJECT_ROOT = Path(__file__).parent.parent
 
-# Skill configuration requirements
-# Maps skill name -> (required_vars, recommended_vars, required_groups)
-SKILL_REQUIREMENTS: dict[str, tuple[list[str], list[str], list[str]]] = {
-    "encyclopedia": (
-        [],  # No strictly required vars
-        ["EXA_API_KEY", "PERPLEXITY_API_KEY"],  # Recommended
-        ["search"],  # Need at least one search provider
-    ),
-    "inland-empire": (
-        [],  # Works with local SQLite
-        ["MEM0_API_KEY"],
-        [],
-    ),
-    "rhetoric": (
-        [],
-        ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"],
-        ["llm"],  # Need at least 2 LLM providers
-    ),
-    "volition": (
-        [],
-        ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"],
-        ["llm"],  # Need at least 1 LLM provider
-    ),
+# Per-skill, per-capability provider environment variables.
+# Each capability lists the env vars that satisfy it; a capability with an
+# empty tuple needs no credentials (pure local / stdlib path).
+# A capability is satisfied when AT LEAST ONE of its vars is configured.
+SKILL_PROVIDER_VARS: dict[str, dict[str, tuple[str, ...]]] = {
+    "volition": {
+        "code_edit": (),  # local stdlib AST, zero keys
+        "llm_call": (
+            "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY",
+            "GEMINI_API_KEY", "XAI_API_KEY", "MISTRAL_API_KEY",
+        ),
+        "web_search": ("OPENAI_API_KEY",),
+        "security": ("SHODAN_API_KEY",),
+    },
+    "encyclopedia": {
+        "local_corpus": (),  # local SQLite FTS5, zero keys
+        "search": ("EXA_API_KEY", "PERPLEXITY_API_KEY", "KAGI_API_KEY", "SEARXNG_URL"),
+        "context7": ("CONTEXT7_API_KEY",),
+    },
+    "rhetoric": {
+        "validate": (),
+        "demo": (),
+        "plan": (
+            "OPENAI_API_KEY", "OPENROUTER_API_KEY",
+            "DEEPSEEK_API_KEY", "OLLAMA_URL", "INCEPTION_API_KEY",
+        ),
+    },
+    "inland-empire": {
+        "default": (),
+    },
 }
 
-# Variable -> group mapping
-VAR_GROUPS: dict[str, str] = {
-    # Search providers
-    "EXA_API_KEY": "search",
-    "PERPLEXITY_API_KEY": "search",
-    "CONTEXT7_API_KEY": "search",
-    "KAGI_API_KEY": "search",
-    "TAVILY_API_KEY": "search",
-    "BRAVE_API_KEY": "search",
-    "SERPER_API_KEY": "search",
-    # LLM providers
-    "OPENAI_API_KEY": "llm",
-    "ANTHROPIC_API_KEY": "llm",
-    "OPENROUTER_API_KEY": "llm",
-    "GOOGLE_CLOUD_API_KEY": "llm",
-    "MISTRAL_API_KEY": "llm",
-    "XAI_API_KEY": "llm",
-    "TOGETHER_API_KEY": "llm",
-    "DEEPSEEK_API_KEY": "llm",
-}
-
-# Minimum LLM providers needed per skill
-MIN_LLM_PROVIDERS: dict[str, int] = {
-    "rhetoric": 2,
-    "volition": 1,
+# Capability used when a caller does not name one.
+DEFAULT_CAPABILITY: dict[str, str] = {
+    "volition": "llm_call",
+    "encyclopedia": "search",
+    "rhetoric": "plan",
+    "inland-empire": "default",
 }
 
 
@@ -150,85 +138,78 @@ def get_env_value(var_name: str, skill_name: str) -> str | None:
     return None
 
 
-def check_skill_config(skill_name: str) -> ConfigStatus:
+def check_skill_config(
+    skill_name: str,
+    *,
+    capability: str | None = None,
+    required_any: tuple[str, ...] | None = None,
+) -> ConfigStatus:
     """Check if a skill is properly configured.
 
     Parameters
     ----------
     skill_name : str
         Name of the skill to check (e.g., "encyclopedia", "rhetoric").
+    capability : str | None
+        Capability within the skill (e.g., "llm_call", "local_corpus").
+        Resolves to that capability's provider variables.
+    required_any : tuple[str, ...] | None
+        Explicit provider variables; at least one must be configured.
+        Overrides ``capability``.
 
     Returns
     -------
     ConfigStatus
         Status object with ready flag, configured vars, and guidance.
     """
-    if skill_name not in SKILL_REQUIREMENTS:
+    if skill_name not in SKILL_PROVIDER_VARS:
         return ConfigStatus(
             skill=skill_name,
             ready=False,
             message=f"Unknown skill: {skill_name}",
         )
 
-    required_vars, recommended_vars, required_groups = SKILL_REQUIREMENTS[skill_name]
+    if required_any is None:
+        if capability is None:
+            capability = DEFAULT_CAPABILITY.get(skill_name, "")
+        required_any = SKILL_PROVIDER_VARS[skill_name].get(capability, ())
 
-    configured: list[str] = []
-    missing: list[str] = []
-    group_coverage: dict[str, int] = {}
-
-    # Check all relevant variables
-    all_vars = set(required_vars) | set(recommended_vars)
-
-    # Also add all vars for required groups
-    for var, group in VAR_GROUPS.items():
-        if group in required_groups:
-            all_vars.add(var)
-
-    for var_name in all_vars:
-        value = get_env_value(var_name, skill_name)
-        if value:
-            configured.append(var_name)
-            group = VAR_GROUPS.get(var_name)
-            if group:
-                group_coverage[group] = group_coverage.get(group, 0) + 1
-        elif var_name in required_vars:
-            missing.append(var_name)
-
-    # Check minimum LLM providers (more specific than generic group check)
-    min_llm = MIN_LLM_PROVIDERS.get(skill_name, 0)
-    if min_llm > 0:
-        llm_count = group_coverage.get("llm", 0)
-        if llm_count < min_llm:
-            missing.append(
-                f"(need at least {min_llm} LLM provider(s), have {llm_count})"
-            )
-
-    # Check required groups (skip llm if MIN_LLM_PROVIDERS handles it)
-    for group in required_groups:
-        if group not in group_coverage:
-            # Skip generic message if MIN_LLM_PROVIDERS provides more specific check
-            if group == "llm" and min_llm > 0:
-                continue
-            missing.append(f"(need at least one {group} provider)")
-
-    is_ready = len(missing) == 0
     setup_cmd = f"uv run scripts/setup.py --get-keys {skill_name}"
 
-    if is_ready:
-        message = f"{skill_name} is ready ({len(configured)} provider(s) configured)"
-    else:
-        message = (
-            f"{skill_name} needs configuration.\n"
-            f"Missing: {', '.join(missing)}\n"
-            f"Run: {setup_cmd}"
+    # Capability needs no external provider (pure local path).
+    if not required_any:
+        return ConfigStatus(
+            skill=skill_name,
+            ready=True,
+            configured=[],
+            missing=[],
+            message="",
+            setup_command=setup_cmd,
         )
 
+    configured = [v for v in required_any if get_env_value(v, skill_name)]
+
+    if configured:
+        return ConfigStatus(
+            skill=skill_name,
+            ready=True,
+            configured=configured,
+            missing=[],
+            message=f"{skill_name} is ready ({len(configured)} provider(s) configured)",
+            setup_command=setup_cmd,
+        )
+
+    missing = [f"(need at least one of: {', '.join(required_any)})"]
     return ConfigStatus(
         skill=skill_name,
-        ready=is_ready,
-        configured=configured,
+        ready=False,
+        configured=[],
         missing=missing,
-        message=message,
+        message=(
+            f"{skill_name} needs configuration.\n"
+            f"Missing: {missing[0]}\n"
+            f"Run: {setup_cmd}"
+        ),
         setup_command=setup_cmd,
     )
 
@@ -237,6 +218,9 @@ def require_skill_config(
     skill_name: str,
     exit_on_error: bool = True,
     output_format: Literal["text", "json"] = "text",
+    *,
+    capability: str | None = None,
+    required_any: tuple[str, ...] | None = None,
 ) -> ConfigStatus:
     """Check skill config and optionally exit if not ready.
 
@@ -250,13 +234,19 @@ def require_skill_config(
         If True, exit with EX_CONFIG (78) when not configured.
     output_format : str
         Output format for error message ("text" or "json").
+    capability : str | None
+        Capability within the skill to check (see ``check_skill_config``).
+    required_any : tuple[str, ...] | None
+        Explicit provider variables; at least one must be configured.
 
     Returns
     -------
     ConfigStatus
         Status object (only returned if ready or exit_on_error=False).
     """
-    status = check_skill_config(skill_name)
+    status = check_skill_config(
+        skill_name, capability=capability, required_any=required_any
+    )
 
     if status.ready:
         return status
@@ -264,13 +254,15 @@ def require_skill_config(
     if output_format == "json":
         import json
         print(json.dumps({
+            "status": "error",
+            "code": EX_CONFIG,
             "error": "configuration_required",
             "skill": skill_name,
             "missing": status.missing,
             "configured": status.configured,
             "setup_command": status.setup_command,
             "message": f"Run '{status.setup_command}' to configure API keys",
-        }), file=sys.stderr)
+        }))
     else:
         # Rich output if available, plain text otherwise
         try:
@@ -310,5 +302,5 @@ def get_all_skills_status() -> dict[str, ConfigStatus]:
     """Get configuration status for all skills."""
     return {
         skill: check_skill_config(skill)
-        for skill in SKILL_REQUIREMENTS
+        for skill in SKILL_PROVIDER_VARS
     }

@@ -223,15 +223,23 @@ class RRFEngine:
         accumulator: dict[Any, FusedResult[T]] = {}
 
         for weight, items in result_sets:
+            seen_in_set: set[Any] = set()
             for item in items:
                 key = key_fn(item.item)
+                # Guard against a single source returning duplicate keys:
+                # keep its best (first) rank instead of double-counting source_count.
+                if key in seen_in_set:
+                    continue
+                seen_in_set.add(key)
+
                 rrf_contribution = weight / (k + float(item.rank) + 1.0)
 
                 if key in accumulator:
                     entry = accumulator[key]
                     entry.score += rrf_contribution
-                    entry.source_ranks[item.source] = item.rank
-                    entry.source_count += 1
+                    if item.source not in entry.source_ranks:
+                        entry.source_ranks[item.source] = item.rank
+                        entry.source_count += 1
                 else:
                     accumulator[key] = FusedResult(
                         item=item.item,
@@ -326,8 +334,8 @@ _SOURCE_CONFIG_PATH = (
 _FALLBACK_WEIGHTS: dict[str, dict[str, float]] = {
     "library_docs": {"context7": 0.60, "exa": 0.40},
     "general_search": {"exa": 0.40, "perplexity": 0.40, "kagi": 0.20},
-    "code_context": {"mcp_git_ingest": 0.50, "exa": 0.30, "codegraph": 0.20},
-    "repository": {"mcp_git_ingest": 1.0},
+    "code_context": {"local_corpus": 0.70, "exa": 0.30},
+    "repository": {"local_corpus": 1.0},
 }
 
 _DEFAULT_WEIGHTS: dict[str, float] = {"exa": 0.34, "perplexity": 0.33, "context7": 0.33}

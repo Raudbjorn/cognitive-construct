@@ -1,16 +1,14 @@
-"""Handler Registry and Fallback Configuration for Volition.
+"""Handler Registry, Reversibility, and Risk Metadata for Volition.
 
-Maps handler names to dispatcher functions and defines fallback chains.
-This module decouples the plan executor from specific backend implementations.
-
-See SPEC.md Section 5 Phase 4 (Tasks 4.1).
+Maps handler names to dispatcher functions, fallback chains, CASEL consequence
+severity, reversibility class (arXiv:2610.36570v2), and PrivacyFlow egress sink
+classification (arXiv:2610.40714v1).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Awaitable
-
+from typing import Any, Awaitable, Callable, Literal
 
 # ---------------------------------------------------------------------------
 # Types
@@ -19,16 +17,24 @@ from typing import Any, Callable, Awaitable
 # A handler function takes (action: str, inputs: dict) -> dict with status/data
 HandlerFn = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 
+ReversibilityClass = Literal["read", "reversible", "compensable", "irreversible"]
+SensitivitySink = Literal["internal", "external_llm", "public_network"]
+
 
 @dataclass
 class HandlerConfig:
-    """Configuration for a registered handler."""
+    """Configuration and operational risk contract for a registered handler."""
 
     name: str
     dispatch_fn: HandlerFn | None = None
     fallback_chain: list[str] = field(default_factory=list)
     requires_confirmation: bool = False
     risk_level: str = "LOW"
+    # CASEL (2610.36570v2) per-tool auditable risk metadata
+    base_consequence: float = 0.1
+    reversibility: ReversibilityClass = "read"
+    # PrivacyFlow (2610.40714v1) egress sink classification
+    sensitivity_sink: SensitivitySink = "internal"
 
 
 # ---------------------------------------------------------------------------
@@ -63,34 +69,37 @@ def clear_registry() -> None:
 # ---------------------------------------------------------------------------
 
 def register_defaults() -> None:
-    """Register the default handler configurations.
-
-    Called at startup; individual dispatch_fn's are wired in volition.py
-    where the backend imports are available.
-    """
+    """Register the default handler configurations with CASEL & PrivacyFlow metadata."""
     register_handler(HandlerConfig(
         name="code_edit",
-        fallback_chain=["text_edit"],
-        risk_level="MEDIUM",
-    ))
-    register_handler(HandlerConfig(
-        name="text_edit",
         fallback_chain=[],
-        risk_level="LOW",
+        risk_level="MEDIUM",
+        base_consequence=0.55,
+        reversibility="reversible",
+        sensitivity_sink="internal",
     ))
     register_handler(HandlerConfig(
         name="llm_call",
         fallback_chain=[],
         risk_level="LOW",
+        base_consequence=0.12,
+        reversibility="read",
+        sensitivity_sink="external_llm",
     ))
     register_handler(HandlerConfig(
         name="web_search",
         fallback_chain=[],
         risk_level="LOW",
+        base_consequence=0.08,
+        reversibility="read",
+        sensitivity_sink="public_network",
     ))
     register_handler(HandlerConfig(
         name="security",
         fallback_chain=[],
         requires_confirmation=True,
         risk_level="HIGH",
+        base_consequence=0.88,
+        reversibility="irreversible",
+        sensitivity_sink="public_network",
     ))

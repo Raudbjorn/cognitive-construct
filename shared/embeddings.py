@@ -1,7 +1,7 @@
 """Lightweight embeddings for context compression.
 
 Uses Model2Vec for fast, small static embeddings. No PyTorch, no ONNX runtime.
-~8MB model, microsecond inference.
+~30MB F32 static model (29,528x256), microsecond inference.
 
 Usage:
     from shared.embeddings import compress_results, rank_by_relevance
@@ -16,8 +16,10 @@ Usage:
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 import numpy as np
@@ -27,6 +29,7 @@ logger = logging.getLogger(__name__)
 # Model configuration
 DEFAULT_EMBEDDING_MODEL = "minishlab/potion-base-8M"
 CACHE_DIR = "~/.cache/cognitive-construct/embeddings"
+EMBEDDING_MODEL_PATH_ENV = "COGNITIVE_CONSTRUCT_EMBEDDING_MODEL_PATH"
 
 # Truncation
 TRUNCATION_SUFFIX = "..."
@@ -44,17 +47,43 @@ class ScoredItem:
 
 @lru_cache(maxsize=1)
 def _get_model():
-    """Lazy-load the embedding model (cached singleton)."""
+    """Lazy-load the embedding model (cached singleton).
+
+    Offline-first: prefers a local snapshot pointed at by
+    ``COGNITIVE_CONSTRUCT_EMBEDDING_MODEL_PATH``, otherwise loads the cached
+    Hugging Face snapshot without contacting the network. Any failure
+    degrades to ``None`` instead of raising.
+    """
     try:
         from model2vec import StaticModel
-
-        logger.info(f"Loading embedding model: {DEFAULT_EMBEDDING_MODEL}")
-        model = StaticModel.from_pretrained(DEFAULT_EMBEDDING_MODEL)
-        logger.info("Embedding model loaded")
-        return model
     except ImportError:
         logger.warning("model2vec not installed. Install with: uv add model2vec")
         return None
+
+    try:
+        local_dir = os.environ.get(EMBEDDING_MODEL_PATH_ENV)
+        if local_dir:
+            local_path = Path(local_dir).expanduser()
+            if local_path.exists():
+                logger.info(f"Loading embedding model from local path: {local_path}")
+                return StaticModel.from_pretrained(str(local_path))
+            logger.warning(
+                f"{EMBEDDING_MODEL_PATH_ENV}={local_dir} does not exist; "
+                "falling back to the cached model snapshot"
+            )
+
+        logger.info(f"Loading embedding model: {DEFAULT_EMBEDDING_MODEL}")
+        model = StaticModel.from_pretrained(DEFAULT_EMBEDDING_MODEL, force_download=False)
+        logger.info("Embedding model loaded")
+        return model
+    except Exception as exc:
+        logger.warning(f"Embedding model unavailable ({exc}); degrading to lexical ranking")
+        return None
+
+
+def is_embedding_model_available() -> bool:
+    """Return True when the static embedding model can be loaded."""
+    return _get_model() is not None
 
 
 def encode(texts: list[str]) -> np.ndarray | None:

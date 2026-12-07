@@ -91,6 +91,11 @@ python3 volition.py edit "UserAuth.validate" "add rate limiting check at start"
 **Options:**
 - `--project <path>`: Project root (default: current directory)
 - `--fallback`: Allow text-based editing if LSP unavailable
+- `--replacement "<text>"`: Set the located symbol's docstring to `<text>` and emit a deterministic unified-diff preview. The diff carries absolute line numbers and surrounding context, touches only the docstring, and is **never written to disk** (`"mode": "locate_only"`, `"applied": false`).
+
+```bash
+python3 volition.py edit "StateStore" "add a docstring" --replacement "Persistent local state store"
+```
 
 **Output:**
 ```json

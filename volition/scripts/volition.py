@@ -442,6 +442,93 @@ def _extract_symbol_from_action(action: str, project: str = ".") -> str | None:
     return None
 
 
+def _symbol_body_start(lines: list[str], header_idx: int) -> tuple[int, str]:
+    """Return (index of the first body line, that line's indent)."""
+    i = header_idx
+    while i < len(lines) and not lines[i].rstrip().endswith(":"):
+        i += 1
+    j = i + 1
+    while j < len(lines) and not lines[j].strip():
+        j += 1
+    indent = ""
+    if j < len(lines):
+        indent = " " * (len(lines[j]) - len(lines[j].lstrip()))
+    return j, indent
+
+
+def _docstring_span(lines: list[str], header_idx: int) -> tuple[int, int] | None:
+    """Return the (start, end) line indices of a symbol's docstring, or None."""
+    j, _ = _symbol_body_start(lines, header_idx)
+    if j >= len(lines):
+        return None
+    stripped = lines[j].strip()
+    if not stripped.startswith('"""') and not stripped.startswith("'''"):
+        return None
+    quote = stripped[:3]
+    if stripped.count(quote) >= 2 and len(stripped) > 3:
+        return (j, j)
+    k = j + 1
+    while k < len(lines) and quote not in lines[k]:
+        k += 1
+    if k >= len(lines):
+        return None
+    return (j, k)
+
+
+def _docstring_new_lines(
+    lines: list[str],
+    location: dict[str, Any],
+    replacement: str,
+) -> list[str] | None:
+    """Return the file's lines with the located symbol's docstring set.
+
+    An existing docstring is replaced; a symbol without one gets one inserted
+    at the top of its body.
+    """
+    header_idx = location["start_line"] - 1
+    if not 0 <= header_idx < len(lines):
+        return None
+    text = replacement
+    quote = next((q for q in ('"""', "'''") if q not in text), None)
+    if quote is None:
+        quote = '"""'
+        text = text.replace('"""', "")
+
+    span = _docstring_span(lines, header_idx)
+    if span is None:
+        body_idx, indent = _symbol_body_start(lines, header_idx)
+        if body_idx > len(lines):
+            return None
+        return lines[:body_idx] + [f"{indent}{quote}{text}{quote}"] + lines[body_idx:]
+    start, end = span
+    indent = " " * (len(lines[start]) - len(lines[start].lstrip()))
+    return lines[:start] + [f"{indent}{quote}{text}{quote}"] + lines[end + 1 :]
+
+
+def _docstring_diff(
+    lines: list[str],
+    location: dict[str, Any],
+    replacement: str,
+    label: str,
+) -> str | None:
+    """Diff that sets a symbol's docstring to `replacement`.
+
+    Diffs the whole file so the hunk header carries absolute line numbers and
+    the surrounding context.
+    """
+    new_lines = _docstring_new_lines(lines, location, replacement)
+    if new_lines is None:
+        return None
+    diff = difflib.unified_diff(
+        lines,
+        new_lines,
+        fromfile=f"a/{label}",
+        tofile=f"b/{label}",
+        lineterm="",
+    )
+    return "\n".join(diff)
+
+
 async def _handle_code_edit(
     symbol: str,
     change: str,
@@ -471,20 +558,11 @@ async def _handle_code_edit(
     # If an LLM provider is configured and fallback is requested, generate a concrete patch suggestion
     suggestion: str | None = None
     if replacement is not None:
-        # Deterministic local preview: unified diff over the located symbol range.
+        # Deterministic local preview: set the located symbol's docstring.
         file_path = Path(project).resolve() / location["file"]
         try:
             lines = file_path.read_text(encoding="utf-8").splitlines()
-            orig_lines = lines[max(0, location["start_line"] - 1):location["end_line"]]
-            new_lines = replacement.splitlines()
-            diff = difflib.unified_diff(
-                orig_lines,
-                new_lines,
-                fromfile=f"a/{location['file']}",
-                tofile=f"b/{location['file']}",
-                lineterm="",
-            )
-            suggestion = "\n".join(diff)
+            suggestion = _docstring_diff(lines, location, replacement, location["file"])
         except OSError:
             suggestion = None
     elif fallback:
@@ -1243,7 +1321,7 @@ def _build_parser() -> argparse.ArgumentParser:
     edit_parser.add_argument("--project", default=".", help="Project root directory")
     edit_parser.add_argument("--fallback", action="store_true", help="Allow text-based editing if LSP unavailable")
     edit_parser.add_argument("--replacement", default=None,
-                             help="Replacement text for the located symbol (produces a local unified-diff preview)")
+                             help="Docstring text for the located symbol (produces a local unified-diff preview; never writes)")
 
     # query command
     query_parser = subparsers.add_parser("query", help="Query external services")

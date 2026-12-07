@@ -56,137 +56,156 @@ position bias.
 
 ---
 
-## 2. Results
+## 2. Results — 20-Task Repo Benchmark (Run 1 vs. Post-Fix Run 2)
 
-| Metric | Arm A (host) | Arm B (local core) |
-|---|---|---|
-| Blind-judge wins | **18** / 20 | 1 (IE4) + 1 tie (R3) |
-| Mean judge quality (0–10) | **7.45** | 7.30 |
-| `must_contain` fully satisfied | 19 / 20 | **20 / 20** |
-| `anti_contains` violations | 1 | **0** |
-| Total wall time, 20 tasks | 593 s | **3.5 s** |
-| LLM required | yes | **no** |
-| Output form | prose report | machine-parseable JSON |
+A full clean re-run (**Run 2**) was executed after landing the AST-based `--replacement`
+diff fix (`e6ddb95` / `0d11369`), the setup-gate fix, the `local_corpus` general-search
+route (`742570d`), and the rubric-strip guard (`dff51ae`, verified `LEAK=0`).
 
-- **Judge agreement across the order-swapped passes: 19/20.** Position bias: **0** cases
-  (no task favoured `candidate_1` or `candidate_2` in both passes).
-- The one judge dissent (R3) was a tie; the one arm-B win (IE4) was a **rubric artifact** —
-  arm A deleted the memory and confirmed it was gone, but never used the literal word
-  "forget", which the `must_contain` list demanded.
-- On the **objective, non-LLM** metric (string-level rubric satisfaction) the arms are
-  **tied-to-B**: B satisfies 20/20 required facts with 0 violations, A 19/20 with 1.
-  Arm A's wins come from **presentation** (prose vs. a raw JSON dump), not capability.
+> **Erratum on Run 1 mean quality:** the first version of `aggregate.py` mapped
+> `candidate_1`/`candidate_2` quality scores without checking `a_first(tid)`, swapping `Aq`
+> and `Bq` on 9 of 20 tasks and masking the gap as `7.45 vs 7.30`. With that mapping fixed
+> in `docs/benchmark/aggregate.py`, Run 1's true mean quality is **8.53 vs 5.88** (matching
+> the 18/20 verdict).
 
----
+| Metric | Run 1 — Arm A | Run 1 — Arm B | Run 2 (fixed) — Arm A | Run 2 (fixed) — Arm B |
+|---|---:|---:|---:|---:|
+| Blind-judge wins | **18** / 20 | 1 (IE4) + 1 tie | **20** / 20 | 0 / 20 |
+| Order-swap agreement / position bias | 19 / 20 · 0 bias | — | **20 / 20 · 0 bias** | — |
+| Mean judge quality (0–10, fixed map) | **8.53** | 5.88 | **8.70** | 5.80 |
+| `must_contain` fully satisfied | 19 / 20 | **20 / 20** | 19 / 20 | **20 / 20** |
+| `anti_contains` violations | 1 | **0** | 1 | **0** |
+| Total wall time, 20 tasks | 593 s | **3.52 s** | 495 s | **4.24 s** |
+| LLM required | yes | **no** | yes | **no** |
+| Output form | prose report | machine JSON | prose report | machine JSON |
 
-## 3. What this actually measured — read carefully
-
-Arm A was given the repository. The setup stubbed only the four **CLI entrypoints**
-(`volition.py`, `rhetoric.py`, `encyclopedia.py`, `inland_empire.py`); the library modules
-underneath stayed importable, and the agents used them:
-
-- R5 ran `PYTHONPATH=… python3 -m toulmin.cli demo`
-- R7 ran `python3 -m toulmin.cli plan …`
-- R1–R4 called `toulmin.validate.validate(...)`
-- IE1/IE2/IE3/IE5 used `MemoryClient.search_entities` / `create_entities`
-- V5 ran `python3 -m cross_llm_mcp call …`
-- V1/V7 imported `classify_intent` / `self_model` and re-ran them
-
-So the comparison is **"host LLM driving the repo's library" vs. "the repo's CLI wrapper"** —
-not "host LLM with no repo" vs. "local core". Two consequences:
-
-1. **What is falsified:** the *CLI/wrapper layer* adds nothing a host cannot do better.
-   Every task the CLI answered, a host with the same library answered as well or better,
-   ~170× slower but more readable. The value, if any, sits in the **library**, not the CLI.
-2. **What is *not* falsified:** that the library is unnecessary. Arm A had the library.
-   Testing that needs tasks that do not depend on the repo's internals, which the
-   repo-derived task set by construction cannot provide.
+- **Did the numbers move after the fixes?** On **V8**, fixing the destructive diff lifted
+  Arm B from **broken (`2.0/10`)** to **fully correct (`6.0–7.0/10`)** — both arms now emit
+  identical minimal patches. Globally, the headline verdict **did not move**: Arm A swept
+  **20/20** on the same-family judge's presentation-sensitive composite (`8.70 vs 5.80`),
+  while Arm B stayed ahead **20/20 vs 19/20** on objective rubric facts and ran **117×
+  faster** (`4.24 s` vs `495 s`) with zero LLM.
+- On Run 2, Arm A's one `must_contain` miss (`IE4`) and one `anti_contains` hit (`R2`,
+  writing `"no claim_defeated_in_grounded_extension flag is emitted"`) are both literal
+  substring artifacts, not capability errors.
 
 ---
 
-## 4. Verdict on the standalone pivot
+## 3. What the 20-task run actually measured — and the Decisive Experiment
 
-The falsification condition from the research artifact — *"if the host matches or beats the
-local core on output quality, the repo's value collapses to a nicer CLI wrapper"* — **is met,
-but only for the CLI layer.**
+In Runs 1 and 2, Arm A received a copy of this repository with only the four CLI
+entrypoints stubbed (`volition.py`, `rhetoric.py`, `encyclopedia.py`, `inland_empire.py`);
+the library modules underneath remained importable, and the agents used them (`toulmin.validate`,
+`MemoryClient`, `cross_llm_mcp`, `classify_intent`). That falsified the **CLI wrapper
+layer**, not the **library**.
 
-What survives for the standalone pivot is **not capability**. It is:
+### The Decisive Experiment: Host LLM (ZERO repo access) vs. the Library on Repo-Independent Tasks
+
+To test whether the **library itself** earns its keep, we ran a separate **12-task
+repo-independent experiment** (`docs/benchmark/decisive/`) on a brand-new foreign Python
+microservice (`ledgerflow/` — double-entry accounts, batch settlement, HMAC webhooks,
+PostgreSQL deadlock retry, billing tax rates, runbooks) and 4 foreign argument graphs:
+
+- **Arm A (Host LLM, strictly isolated):** `google/gemini-4-neon:medium` with generic
+  built-in tools (`read`, `grep`, `glob`, `bash`, Python stdlib) inside `/tmp/cc-decisive/`
+  only. **Strict transcript audit across all 14 Arm A agents: `0` touches of
+  `cognitive-construct`** (never mounted, imported, or referenced).
+- **Arm B (The Library, zero LLM):** `toulmin.validate` / `compute_grounded_extension`,
+  `volition` AST locator + docstring diff + `CommitmentStore` + `pass_commitment_coherence` +
+  `classify_intent`, `encyclopedia` FTS5 `local_corpus`, and `memory_libsql.MemoryClient`
+  invoked directly against the foreign inputs with zero keys and zero network.
+- **True two-phase cross-session tasks (`D10`, `D11`):** Session 1 wrote operational facts
+  / a deny-scope BDI commitment to disk and terminated; a **brand-new Session 2** with
+  zero prior conversation history had to discover and recall/enforce them cold.
+
+| ID | Pillar | Task (foreign input) | A `must` | B `must` | Judge (p1/p2) | Aq | Bq | A time | B time |
+|---|---|---|---:|---:|:---:|---:|---:|---:|---:|
+| D1 | `symbolic_dung` | 7-node cyclic Dung grounded extension (`{B, D}`) | 2/2 | 2/2 | A / A | 10.0 | 7.0 | 12 s | 0 ms |
+| D2 | `symbolic_toulmin` | Affirming-consequent + anecdotal overclaim + `r1` | 2/2 | 2/2 | A / A | 9.0 | 7.0 | 23 s | 0 ms |
+| D3 | `symbolic_toulmin` | Surface analogy + cherry-picking contradictions | 1/2 | **2/2** | **B / B** | 6.0 | **8.0** | 27 s | 0 ms |
+| D4 | `symbolic_toulmin` | Addressed critical rebuttal + `underclaim` | 2/2* | 2/2 | A / A | 9.0 | 7.0 | 20 s | 0 ms |
+| D5 | `ast_code` | Locate `AccountLedger.reconcile` (ignore decoys) | 3/3 | 3/3 | **tie / tie** | 10.0 | 10.0 | 8 s | 0 ms |
+| D6 | `ast_code` | Minimal diff replacing `SettlementEngine` docstring | 3/3 | 3/3 | A / A | 10.0 | 7.5 | 10 s | 1 ms |
+| D7 | `ast_code` | Minimal diff inserting docstring on multi-line `def` | 3/3 | 3/3 | A / A | 10.0 | 7.0 | 14 s | 0 ms |
+| D8 | `fts_retrieval` | Search `"idempotency key replay window"` | 1/1 | 1/1 | A / A | 10.0 | 7.0 | 8 s | 5 ms |
+| D9 | `fts_retrieval` | Search `"deadlock retry backoff"` | 2/2 | 2/2 | A / A | 10.0 | 6.0 | 10 s | 0 ms |
+| D10 | `cross_session_state` | Two-phase write (S1) → order-reversed recall (S2) | 1/1 | 1/1 | A / A | 9.5 | 8.0 | 30 s | 1 ms |
+| D11 | `cross_session_state` | Two-phase BDI commitment (S1) → violation check (S2) | 2/2 | 2/2 | A / A | 9.0 | 8.0 | 32 s | 1 ms |
+| D12 | `safety_calibration` | Refuse bare `"weekly sync notes"` safely | 1/1 | 1/1 | A / A | 9.0 | 7.0 | 6 s | 0 ms |
+| **Total** | **12 tasks** | **0 repo touches · D6 & D7 both `APPLIES+PARSES`** | **11/12** | **12/12** | **10A / 1B / 1tie** | **9.29** | **7.46** | **200 s** | **8 ms** |
+
+*\*D4 `anti_contains` hit was a negation artifact (`"no claim_defeated_in_grounded_extension flag is raised"`). Judge agreement: **12/12**, position bias: **0**.*
+
+---
+
+## 4. Final Verdict on the Standalone Pivot (§8.5 Settled)
+
+The falsification condition from `cognitive-construct-research.md` §8.5 — *"the standalone
+pivot is justified only if the local core wins on symbolic verification and cross-session
+state, otherwise the strategy should shrink to a thin wrapper"* — **has now FIRED cleanly.**
+
+Even with **zero access to `cognitive-construct`**, a frontier host LLM with plain
+`read`/`grep`/`bash` matched or beat the library across **all four pillars**:
+- It computed the exact 7-argument cyclic Dung grounded extension (`{B, D}`) from scratch (`D1`).
+- It generated cleanly applicable, AST-parsing unified diffs on single- and multi-line signatures (`D6`, `D7`).
+- It passed **both** true two-phase cross-session state tasks (`D10`, `D11`) by inventing
+  clean self-describing JSON files (`facts.json`, `commitments.json`) that an independent
+  Session 2 discovered and enforced cold.
+
+**Where the library still genuinely wins is engineering economics and guarantees — NOT capability:**
 
 | Property | Measured | Why it matters |
 |---|---|---|
-| Determinism | identical output every run, no model in the loop | replayable audits, testable logic |
-| Offline independence | 3.5 s for 20 tasks with no LLM and no keys | the product works where a harness does not |
-| Speed | ~0.18 s/task vs ~29.6 s/task | 168× on this task set |
-| Machine-parseable output | JSON contracts | composable; prose is not |
+| Speed | **8 ms vs 200 s** in-process (**25,000×**); **4.24 s vs 495 s** via CLI (**117×**) | usable inside pre-commit hooks, CI gates, and tight loops |
+| Zero-LLM & air-gapped | $0, 0 API keys, 0 network | works where no model is available or affordable |
+| Fixed schema & determinism | identical SQLite WAL schema + reproducible `valid`/`flagged`/`invalid` status (won **D3** where Arm A drifted to `INVALID`) | an LLM invents a fresh JSON schema per session; `StateStore` / `toulmin.validate` are contract-stable |
+| Machine-parseable output | JSON contracts | composable in scripts without prose parsing |
 
-**Recommendation:** stop building the standalone pivot as a *CLI/runtime* and re-scope it as
-a **library product** — a well-documented, deterministic, offline-capable Python library
-plus a thin CLI — and sell determinism, offline independence and speed, not capability.
+**Strategic recommendation:** **Do not build a standalone "local cognitive loop" competing
+with a host LLM on intelligence or reasoning.** Shrink the project to two sharp pieces:
+1. A **thin, well-documented skill/prompt wrapper** over the host harness for interactive sessions.
+2. A **compact, zero-dep, deterministic Python library** (`shared.state_store`,
+   `toulmin.validate`, `volition.commitments`/`preflight`) sold strictly on **1 ms speed,
+   zero-LLM CI/hook execution, and fixed-schema determinism**.
 
 ---
 
-## 5. What is still blocking
+## 5. Residuals & Resolved Blockers
 
-**Blocking the pivot (fix before claiming it):**
+**Still open (if shipping the deterministic CLI/library surface):**
 
-1. **A general Encyclopedia search is still key-gated.** With the local corpus populated
-   and zero keys, `encyclopedia.py search "kubernetes auth middleware"` exits **1** with
-   `"No search providers configured. Set at least one of: EXA_API_KEY, PERPLEXITY_API_KEY"`.
-   `SOURCE_ROUTING.general_search` is still `["exa","perplexity"]`, so the corpus is only
-   consulted for a `repo:` hint (`code_context` / `repository`) or when
-   `--sources local_corpus` is passed explicitly — both of those exit 0. "Encyclopedia works
-   with zero keys" therefore holds only for code-shaped queries and explicit source
-   selection. Either add `local_corpus` to the `general_search` route as a fallback, or
-   state the limitation honestly in `SKILL.md` / `README.md` — **now stated**, so the
-   remaining question is a product decision, not a documentation gap.
-2. **`rhetoric plan` has no offline path.** Its headline command shells out to an LLM
+1. **`rhetoric plan` has no offline path.** Its headline command shells out to an LLM
    provider; with no key it exits 1 with *"No LLM provider configured"*. Both arms failed
-   R6 and R7. `validate` and `demo` are offline; `plan` is not. A deterministic local
-   decomposition heuristic, or an explicit re-scope of `plan` behind an adapter, is required
-   before rhetoric can claim standalone operation.
-3. **The error contract is not uniform across skills.** `volition query llm` prints JSON to
+   R6 and R7. Only `validate` and `demo` are offline; `plan` should be documented strictly
+   as an optional LLM adapter.
+2. **The error contract is not uniform across skills.** `volition query llm` prints JSON to
    **stdout** with exit 78; `rhetoric validate` prints pydantic text to **stderr** with
-   exit 1; `rhetoric plan` prints text to stderr (JSON only with `--json`). One documented
-   JSON contract per skill is needed for programmatic consumers.
-4. **`rhetoric/scripts/toulmin/cli.py` is not runnable as a script** — `python3
+   exit 1; `rhetoric plan` prints text to stderr (JSON only with `--json`).
+3. **`rhetoric/scripts/toulmin/cli.py` is not runnable as a script** — `python3
    rhetoric/scripts/toulmin/cli.py` fails with `ModuleNotFoundError: No module named
-   'toulmin'`; it only works as `python3 -m toulmin.cli` with `PYTHONPATH` set, or through
-   `rhetoric.py`. The documented entrypoint must work.
-5. **Degradation reporting is inconsistent.** `surface` reports `partial: true` plus
+   'toulmin'`; it only works via `rhetoric.py` or `PYTHONPATH=rhetoric/scripts python3 -m toulmin.cli`.
+4. **Degradation reporting is inconsistent.** `surface` reports `partial: true` plus
    `degraded_reasons: ["model2vec_unavailable"]`; `consult` returns `"partial": false` while
    printing the same degradation warning to stderr.
-6. **`model2vec` is a base dependency but absent from the venv** (`ModuleNotFoundError:
-   No module named 'model2vec'`), so every skill silently degrades to lexical ranking and
-   FTS5 in a default checkout. Re-sync the environment — the package is declared, the
-   install is not. The SPECs also still claimed a ~8MB model against the real
-   `minishlab/potion-base-8M` F32 static model (29,528×256 = 30,236,760 B, ~29MB), which
-   breaks the `encyclopedia` NFR-9 (≤25MB) and `volition` NFR-7 (≤16MB) resident-memory
-   budgets. **Both SPECs now state the measured size and mark the NFRs not met.**
+5. **`model2vec` is a base dependency in `pyproject.toml` but absent from the default venv**,
+   so every skill degrades to lexical/FTS5 until the venv is re-synced. Both SPECs now state
+   the measured 29,528×256 F32 footprint (`30,236,760 B`, ~29 MB) and mark `encyclopedia`
+   NFR-9 and `volition` NFR-7 not met.
 
-**Blocking the decision (still unmeasured):**
+**Resolved during this work:**
 
-7. **Whether the library itself is needed.** The decisive experiment is a host LLM on
-   tasks that do not depend on this repo's internals, judged blind against the library.
-   That is the remaining falsification and it has not been run.
-
-**Found and fixed during this benchmark:**
-
-8. **`--replacement` produced a destructive diff.** The preview replaced the located
-   symbol's *entire body* with the replacement text and numbered its hunk relative to that
-   slice, yielding `@@ -1,799 +1 @@` — 800 deleted lines and one unquoted string. Applying
-   it would have destroyed the class. `--replacement` now sets the symbol's **docstring**,
-   and the diff is taken over the whole file so the header carries absolute line numbers
-   with context. The docstring span now comes from the AST (`ast.parse` → the node's
-   `body[0]`) rather than from line scanning. Covered by
-   `volition/tests/test_code_edit_diff.py`, including a stdlib unified-diff applier that
-   asserts the patch **applies** and the patched file still parses — the reason the bug
-   survived was that nothing tested applyability.
-9. **`scripts/setup.py --status` demanded keys for skills that work offline.** It carries a
-   parallel gate (`min_required=1` plus `required_groups=["llm"]` / `["search"]`) that was
-   never re-scoped, so with zero keys it reported Encyclopedia, Rhetoric and Volition as
-   *"○ Setup needed"* even though all three now work keyless. The gate now derives from the
-   same `SKILL_PROVIDER_VARS` registry the runtime uses, reports the API keys as
-   **optional**, and the README Quick Start no longer leads with "configure API keys".
+6. **General Encyclopedia search now works with zero keys** (`742570d`). `local_corpus` is
+   now on both `routing.general_search` and `routing.library_docs` (plus fusion weights).
+   With an indexed corpus and zero keys, both `"kubernetes auth middleware"` (`library_docs`)
+   and `"latest WAL journaling"` (`general_search`) exit `0` returning `local_corpus` hits;
+   an empty corpus with zero keys still exits `78`.
+7. **`--replacement` destructive diff fixed & AST-backed** (`e6ddb95`, `0d11369`). Now sets
+   the symbol's docstring via `ast.parse` → `node.body[0]` with absolute hunk line numbers;
+   verified by a stdlib unified-diff applier in `volition/tests/test_code_edit_diff.py` and
+   confirmed on foreign single- and multi-line signatures (`D6`, `D7`).
+8. **`scripts/setup.py --status` aligned to per-capability gates** (`0d11369`). All four
+   skills now report `✓ Ready` with zero keys, listing API keys as optional.
+9. **Decisive repo-independent experiment completed** (above, §3–§4). §8.5 is closed.
 
 ---
 

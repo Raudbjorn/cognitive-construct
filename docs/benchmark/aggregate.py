@@ -22,12 +22,14 @@ pass2 = json.loads((R / "judge_pass2.json").read_text())
 
 IDS = [t["id"] for t in json.loads((R / "armB.json").read_text())]
 
-# V8 was re-judged after the --replacement diff fix landed.
-_v8 = json.loads((R / "v8_rejudge.json").read_text())
-for _i, _tid in enumerate(IDS):
-    if _tid == "V8":
-        pass1[_i] = _v8["r1"]
-        pass2[_i] = _v8["r2"]
+# Optional per-task re-judge override (used in Run 1 after the V8 diff fix).
+_v8_path = R / "v8_rejudge.json"
+if _v8_path.exists():
+    _v8 = json.loads(_v8_path.read_text())
+    for _i, _tid in enumerate(IDS):
+        if _tid == "V8":
+            pass1[_i] = _v8["r1"]
+            pass2[_i] = _v8["r2"]
 
 
 def a_first(tid: str) -> bool:
@@ -74,10 +76,14 @@ for i, tid in enumerate(IDS):
     p1, p2 = pass1[i], pass2[i]
     w1 = slot_to_arm(tid, p1["winner"], swapped=False)
     w2 = slot_to_arm(tid, p2["winner"], swapped=True)
-    q1 = {"A": p1["candidate_1"], "B": p1["candidate_2"]}
-    q2 = {"A": p2["candidate_2"], "B": p2["candidate_1"]}  # swapped back
-    qa1 = max(q1["A"]["quality"], q2["A"]["quality"])
-    qb1 = max(q1["B"]["quality"], q2["B"]["quality"])
+    if a_first(tid):
+        q1 = {"A": p1["candidate_1"], "B": p1["candidate_2"]}
+        q2 = {"A": p2["candidate_2"], "B": p2["candidate_1"]}
+    else:
+        q1 = {"A": p1["candidate_2"], "B": p1["candidate_1"]}
+        q2 = {"A": p2["candidate_1"], "B": p2["candidate_2"]}
+    qa1 = round((q1["A"]["quality"] + q2["A"]["quality"]) / 2, 1)
+    qb1 = round((q1["B"]["quality"] + q2["B"]["quality"]) / 2, 1)
 
     # Position bias: in the raw (unmapped) slots, does the judge prefer slot 1?
     raw1 = p1["winner"]
@@ -107,11 +113,11 @@ for i, tid in enumerate(IDS):
     )
 
 print(f"{'ID':4s} {'skill':14s} {'A must':7s} {'B must':7s} {'A nice':6s} {'B nice':6s} "
-      f"{'p1':4s} {'p2':4s} {'agree':5s} {'Aq':3s} {'Bq':3s} {'Asec':6s} {'Bsec':6s} bias")
+      f"{'p1':4s} {'p2':4s} {'agree':5s} {'Aq':4s} {'Bq':4s} {'Asec':6s} {'Bsec':6s} bias")
 for r in rows:
     print(f"{r['id']:4s} {r['skill']:14s} {r['A_must_hit']:7s} {r['B_must_hit']:7s} "
           f"{r['A_nice']:<6d} {r['B_nice']:<6d} {r['judge_p1']:4s} {r['judge_p2']:4s} "
-          f"{str(r['judge_agree']):5s} {r['A_quality']:<3d} {r['B_quality']:<3d} "
+          f"{str(r['judge_agree']):5s} {r['A_quality']:<4.1f} {r['B_quality']:<4.1f} "
           f"{r['A_seconds']:<6} {round(r['B_seconds'] / 1000, 2):<6} {r['position_bias']}")
 
 wins = {"A": 0, "B": 0, "tie": 0}
@@ -125,9 +131,9 @@ print("A mean quality:", round(sum(r["A_quality"] for r in rows) / len(rows), 2)
       "| B mean quality:", round(sum(r["B_quality"] for r in rows) / len(rows), 2))
 print("A total seconds:", sum(r["A_seconds"] or 0 for r in rows),
       "| B total ms:", sum(r["B_seconds"] for r in rows))
-print("A must_contain fully satisfied:", sum(r["A_must_hit"] == r["B_must_hit"] and "/" in r["A_must_hit"]
-                                             and r["A_must_hit"].split("/")[0] == r["A_must_hit"].split("/")[1] for r in rows),
-      "/", len(rows))
+a_full = sum(r["A_must_hit"].split("/")[0] == r["A_must_hit"].split("/")[1] for r in rows)
+b_full = sum(r["B_must_hit"].split("/")[0] == r["B_must_hit"].split("/")[1] for r in rows)
+print(f"must_contain fully satisfied — A: {a_full} / {len(rows)} | B: {b_full} / {len(rows)}")
 viol_a = sum(len(r["A_violations"]) for r in rows)
 viol_b = sum(len(r["B_violations"]) for r in rows)
 print("anti_contains violations — A:", viol_a, "B:", viol_b)

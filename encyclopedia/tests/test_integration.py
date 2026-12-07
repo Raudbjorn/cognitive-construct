@@ -47,7 +47,11 @@ def _make_creds_mock(*, available_sources=None):
     creds.perplexity_key = "fake-ppx"
     creds.kagi_key = None
 
-    available = available_sources if available_sources is not None else {"context7", "exa", "perplexity"}
+    available = (
+        available_sources
+        if available_sources is not None
+        else {"context7", "exa", "perplexity", "local_corpus"}
+    )
 
     def is_source_available(source, _flags):
         return (source in available, None if source in available else "no_key")
@@ -84,6 +88,7 @@ class TestFullPipeline:
             patch("encyclopedia._get_source_profiler", return_value=None),
             patch("encyclopedia.query_exa", new_callable=AsyncMock, return_value=[fake_results[0]]),
             patch("encyclopedia.query_context7", new_callable=AsyncMock, return_value=[fake_results[1]]),
+            patch("encyclopedia.query_local_corpus", return_value=[]),
         ):
             result = await execute_search("kubernetes auth", limit=5)
 
@@ -148,6 +153,40 @@ class TestFullPipeline:
         assert "effective_query" in result
         exa_mock.assert_not_called()
         c7_mock.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_offline_general_and_library_queries_route_to_local_corpus(self):
+        """With zero API keys, both general_search and library_docs fall back to local_corpus."""
+        from encyclopedia import Credentials, FeatureFlags, execute_search
+
+        empty_creds = Credentials()
+        flags = FeatureFlags()
+        fake_hit = _fake_search_result(
+            title="auth_middleware.py",
+            content="Kubernetes auth middleware validates JWT tokens",
+            source="local_corpus",
+        )
+
+        with (
+            patch("encyclopedia.Credentials.load", return_value=empty_creds),
+            patch("encyclopedia.FeatureFlags", return_value=flags),
+            patch("encyclopedia._get_semantic_cache", return_value=None),
+            patch("encyclopedia._get_health_registry", return_value=None),
+            patch("encyclopedia._get_source_profiler", return_value=None),
+            patch("encyclopedia.query_local_corpus", return_value=[fake_hit]),
+        ):
+            general = await execute_search("latest kubernetes auth middleware")
+            docs = await execute_search("kubernetes auth middleware")
+
+        assert general["status"] == "success"
+        assert general["query_type"] == "general_search"
+        assert "local_corpus" in general["sources_used"]
+        assert general["results"][0]["source"] == "local_corpus"
+
+        assert docs["status"] == "success"
+        assert docs["query_type"] == "library_docs"
+        assert "local_corpus" in docs["sources_used"]
+        assert docs["results"][0]["source"] == "local_corpus"
 
 
 # ---------------------------------------------------------------------------
@@ -435,6 +474,7 @@ class TestDegradation:
             patch("encyclopedia._get_source_profiler", return_value=None),
             patch("encyclopedia.query_exa", new_callable=AsyncMock, return_value=[]),
             patch("encyclopedia.query_context7", new_callable=AsyncMock, return_value=[]),
+            patch("encyclopedia.query_local_corpus", return_value=[]),
         ):
             result = await execute_search("kubernetes auth")
 

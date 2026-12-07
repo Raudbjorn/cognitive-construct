@@ -332,8 +332,8 @@ _SOURCE_CONFIG_PATH = (
 )
 
 _FALLBACK_WEIGHTS: dict[str, dict[str, float]] = {
-    "library_docs": {"context7": 0.60, "exa": 0.40},
-    "general_search": {"exa": 0.40, "perplexity": 0.40, "kagi": 0.20},
+    "library_docs": {"context7": 0.50, "exa": 0.35, "local_corpus": 0.15},
+    "general_search": {"exa": 0.30, "perplexity": 0.30, "local_corpus": 0.20, "kagi": 0.10, "searxng": 0.10},
     "code_context": {"local_corpus": 0.70, "exa": 0.30},
     "repository": {"local_corpus": 1.0},
 }

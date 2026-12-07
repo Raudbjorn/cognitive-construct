@@ -8,8 +8,8 @@
     "searxng": {"priority": 40, "description": "Meta search engine (optional)"}
   },
   "routing": {
-    "library_docs": ["context7", "exa"],
-    "general_search": ["exa", "perplexity"],
+    "library_docs": ["context7", "exa", "local_corpus"],
+    "general_search": ["exa", "perplexity", "local_corpus"],
     "code_context": ["local_corpus", "exa"],
     "repository": ["local_corpus"]
   },
@@ -24,8 +24,8 @@
   "fusion": {
     "k": 60,
     "weights_by_query_type": {
-      "library_docs": {"context7": 0.60, "exa": 0.40},
-      "general_search": {"exa": 0.35, "perplexity": 0.35, "kagi": 0.15, "searxng": 0.15},
+      "library_docs": {"context7": 0.50, "exa": 0.35, "local_corpus": 0.15},
+      "general_search": {"exa": 0.30, "perplexity": 0.30, "local_corpus": 0.20, "kagi": 0.10, "searxng": 0.10},
       "code_context": {"local_corpus": 0.70, "exa": 0.30},
       "repository": {"local_corpus": 1.0}
     }

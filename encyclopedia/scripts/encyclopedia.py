@@ -139,8 +139,8 @@ def load_source_config() -> dict[str, Any]:
             "searxng": {"priority": 40},
         },
         "routing": {
-            "library_docs": ["context7", "exa"],
-            "general_search": ["exa", "perplexity"],
+            "library_docs": ["context7", "exa", "local_corpus"],
+            "general_search": ["exa", "perplexity", "local_corpus"],
             "code_context": ["local_corpus", "exa"],
             "repository": ["local_corpus"],
         },

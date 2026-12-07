@@ -8,6 +8,7 @@ metadata:
 ---
 
 # Encyclopedia: The World's Knowledge
+<img src="../docs/assets/designs/pale-circuit-encyclopedia.png" alt="Encyclopedia — Pale Circuit Software box art" width="260" />
 
 > "A billion pages, a billion facts. The Encyclopedia knows all."
 
@@ -37,15 +38,15 @@ python3 scripts/encyclopedia.py search "kubernetes auth middleware" --verbose
 python3 scripts/encyclopedia.py search "k8s auth" --dry-run
 ```
 
-**Offline behaviour:** the local corpus is zero-credential, but it is only routed for
-`code_context` and `repository` queries (a `repo:` hint) or when you name it explicitly with
-`--sources local_corpus`. A **general** query with no search-provider keys configured exits `1`
-with `"No search providers configured"` — the corpus is not a substitute for web search and is
-not consulted on that route. Index first, then query it explicitly:
+**Offline behaviour:** once at least one directory is indexed (`encyclopedia.py index .`),
+`local_corpus` is included on every route (`library_docs`, `general_search`, `code_context`,
+and `repository`), so both general and code queries return offline results with zero API
+keys (reporting missing external sources in `degradation.missing`). If the local corpus is
+empty and no search keys are configured, `search` exits `78` (`configuration_required`):
 
 ```bash
 python3 scripts/encyclopedia.py index .
-python3 scripts/encyclopedia.py search "PRAGMA journal_mode WAL" --sources local_corpus
+python3 scripts/encyclopedia.py search "kubernetes auth middleware"
 ```
 
 **Options:**
@@ -193,8 +194,8 @@ Encyclopedia classifies queries and routes to appropriate sources:
 
 | Query Type | Primary Sources | Fallback Sources |
 |------------|-----------------|------------------|
-| `library_docs` | context7 | exa, perplexity |
-| `general_search` | exa, perplexity | kagi (flagged), searxng |
+| `library_docs` | context7, local corpus | exa, perplexity |
+| `general_search` | exa, perplexity, local corpus | kagi (flagged), searxng |
 | `code_context` | local corpus | exa |
 | `repository` | local corpus | — |
 

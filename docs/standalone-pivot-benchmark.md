@@ -28,6 +28,12 @@ null-baseline, capabilities, credential gate, commitments, calibration audit, di
 **State** — both arms got a byte-identical pre-seeded memory store (3 memories) and their
 own state directories, so neither arm saw the other's writes.
 
+**Contamination control** — the arm-A working copies were built at 20:51; the rubric
+(`tasks.json`) and this report were written at 21:16 and 21:18, **after** the run, so no
+arm-A agent could read a rubric or a previous verdict. The shipped harness now strips both
+from every arm-A copy and fails loudly if either survives — see
+`docs/benchmark/README.md`.
+
 **Judging** — each task's two answers were shuffled into `candidate_1`/`candidate_2`,
 the arm mapping was held separately, and a judge model (`@judge`) scored them against an
 explicit rubric (`must_contain` / `anti_contains` / `nice_to_have`) with a structured

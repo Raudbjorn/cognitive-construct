@@ -45,6 +45,11 @@ copy_repo() {
   mkdir -p "$dest"
   cp -a "$REPO/." "$dest/" 2>/dev/null || true
   rm -rf "$dest/.git" "$dest/.omp"
+  # The rubric and the published results must NOT reach the host arm: the
+  # rubric would let an agent tailor its answer to the scoring, and the
+  # report would hand it the previous verdict. The published run predates
+  # both files, so it was clean; this strip keeps a re-run clean too.
+  rm -rf "$dest/docs/benchmark" "$dest/docs/standalone-pivot-benchmark.md"
   mkdir -p "$dest/bench-fixtures"
   cp "$B"/fixtures/*.json "$dest/bench-fixtures/"
   # Disable the repo's own runnable local core for the host arm. The library
@@ -60,6 +65,13 @@ print("DISABLED FOR BENCHMARK: this skill entrypoint is intentionally unavailabl
       file=sys.stderr)
 sys.exit(127)
 STUB
+  done
+  # Fail loudly rather than run a contaminated benchmark.
+  for leak in "$dest/docs/benchmark" "$dest/docs/standalone-pivot-benchmark.md"; do
+    if [ -e "$leak" ]; then
+      echo "ERROR: rubric/results leaked into the arm-A copy: $leak" >&2
+      exit 1
+    fi
   done
 }
 

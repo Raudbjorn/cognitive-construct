@@ -40,6 +40,27 @@ python3 docs/benchmark/aggregate.py
 and `forget` — so a shared store would let one arm's writes show up in the other
 arm's results.
 
+## The arm-A copy must not contain the rubric or the results
+
+`setup.sh` strips `docs/benchmark/` and `docs/standalone-pivot-benchmark.md` from
+every arm-A working copy, and **fails loudly** if either is still present.
+
+This matters: `tasks.json` carries each task's `must_contain` / `anti_contains` /
+`nice_to_have` rubric, and the report carries the published verdicts and the
+judge's per-task notes. An agent that reads either can tailor its answer to the
+scoring or to the previous verdict. The published run predates both files — the
+arm-A copies were built at 20:51, the rubric and report were written at 21:16 and
+21:18 — so **the published numbers come from a clean run**; the strip exists so
+that a re-run is clean too.
+
+If you re-run with your own copy step, reproduce the strip. A useful check after
+building the copies:
+
+```bash
+ls "$CC_BENCH_DIR"/armA/*/docs/benchmark          # must be empty/absent
+ls "$CC_BENCH_DIR"/armA/*/docs/standalone-pivot-benchmark.md   # must be absent
+```
+
 ## What the harness does *not* do
 
 It does not stub the repo's **library** modules, only the four CLI entrypoints.

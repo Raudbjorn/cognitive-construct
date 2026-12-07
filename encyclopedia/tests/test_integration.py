@@ -47,11 +47,7 @@ def _make_creds_mock(*, available_sources=None):
     creds.perplexity_key = "fake-ppx"
     creds.kagi_key = None
 
-    available = (
-        available_sources
-        if available_sources is not None
-        else {"context7", "exa", "perplexity", "local_corpus"}
-    )
+    available = available_sources if available_sources is not None else {"context7", "exa", "perplexity"}
 
     def is_source_available(source, _flags):
         return (source in available, None if source in available else "no_key")
@@ -88,7 +84,6 @@ class TestFullPipeline:
             patch("encyclopedia._get_source_profiler", return_value=None),
             patch("encyclopedia.query_exa", new_callable=AsyncMock, return_value=[fake_results[0]]),
             patch("encyclopedia.query_context7", new_callable=AsyncMock, return_value=[fake_results[1]]),
-            patch("encyclopedia.query_local_corpus", return_value=[]),
         ):
             result = await execute_search("kubernetes auth", limit=5)
 
@@ -156,10 +151,11 @@ class TestFullPipeline:
 
     @pytest.mark.asyncio
     async def test_offline_general_and_library_queries_route_to_local_corpus(self):
-        """With zero API keys, both general_search and library_docs fall back to local_corpus."""
+        """Zero keys + populated corpus falls back to local_corpus; keyed searches stay hosted-only."""
         from encyclopedia import Credentials, FeatureFlags, execute_search
 
         empty_creds = Credentials()
+        keyed_creds = Credentials(exa_key="fake-exa")
         flags = FeatureFlags()
         fake_hit = _fake_search_result(
             title="auth_middleware.py",
@@ -173,6 +169,7 @@ class TestFullPipeline:
             patch("encyclopedia._get_semantic_cache", return_value=None),
             patch("encyclopedia._get_health_registry", return_value=None),
             patch("encyclopedia._get_source_profiler", return_value=None),
+            patch("encyclopedia._has_indexed_local_corpus", return_value=True),
             patch("encyclopedia.query_local_corpus", return_value=[fake_hit]),
         ):
             general = await execute_search("latest kubernetes auth middleware")
@@ -180,13 +177,25 @@ class TestFullPipeline:
 
         assert general["status"] == "success"
         assert general["query_type"] == "general_search"
-        assert "local_corpus" in general["sources_used"]
+        assert general["sources_used"] == ["local_corpus"]
         assert general["results"][0]["source"] == "local_corpus"
 
         assert docs["status"] == "success"
         assert docs["query_type"] == "library_docs"
-        assert "local_corpus" in docs["sources_used"]
+        assert docs["sources_used"] == ["local_corpus"]
         assert docs["results"][0]["source"] == "local_corpus"
+
+        # Keyed general search must NOT blend local_corpus into web results.
+        with (
+            patch("encyclopedia.Credentials.load", return_value=keyed_creds),
+            patch("encyclopedia.FeatureFlags", return_value=flags),
+            patch("encyclopedia._get_semantic_cache", return_value=None),
+            patch("encyclopedia._get_health_registry", return_value=None),
+            patch("encyclopedia._get_source_profiler", return_value=None),
+            patch("encyclopedia._has_indexed_local_corpus", return_value=True),
+        ):
+            dry = await execute_search("latest kubernetes auth middleware", dry_run=True)
+        assert dry["target_sources"] == ["exa"]
 
 
 # ---------------------------------------------------------------------------
@@ -452,6 +461,7 @@ class TestDegradation:
             patch("encyclopedia._get_semantic_cache", return_value=None),
             patch("encyclopedia._get_health_registry", return_value=None),
             patch("encyclopedia._get_source_profiler", return_value=None),
+            patch("encyclopedia._has_indexed_local_corpus", return_value=False),
         ):
             result = await execute_search("kubernetes auth")
 
@@ -474,7 +484,6 @@ class TestDegradation:
             patch("encyclopedia._get_source_profiler", return_value=None),
             patch("encyclopedia.query_exa", new_callable=AsyncMock, return_value=[]),
             patch("encyclopedia.query_context7", new_callable=AsyncMock, return_value=[]),
-            patch("encyclopedia.query_local_corpus", return_value=[]),
         ):
             result = await execute_search("kubernetes auth")
 

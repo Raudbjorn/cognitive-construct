@@ -8,8 +8,8 @@
     "searxng": {"priority": 40, "description": "Meta search engine (optional)"}
   },
   "routing": {
-    "library_docs": ["context7", "exa", "local_corpus"],
-    "general_search": ["exa", "perplexity", "local_corpus"],
+    "library_docs": ["context7", "exa"],
+    "general_search": ["exa", "perplexity"],
     "code_context": ["local_corpus", "exa"],
     "repository": ["local_corpus"]
   },

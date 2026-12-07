@@ -39,10 +39,10 @@ python3 scripts/encyclopedia.py search "k8s auth" --dry-run
 ```
 
 **Offline behaviour:** once at least one directory is indexed (`encyclopedia.py index .`),
-`local_corpus` is included on every route (`library_docs`, `general_search`, `code_context`,
-and `repository`), so both general and code queries return offline results with zero API
-keys (reporting missing external sources in `degradation.missing`). If the local corpus is
-empty and no search keys are configured, `search` exits `78` (`configuration_required`):
+`local_corpus` serves `code_context` and `repository` directly AND acts as an automatic
+zero-key fallback on `general_search` and `library_docs` whenever no hosted search provider
+is configured (so keyed web searches are never blended with local files). If the local
+corpus is empty and no search keys are configured, `search` exits `78` (`configuration_required`):
 
 ```bash
 python3 scripts/encyclopedia.py index .
@@ -194,8 +194,8 @@ Encyclopedia classifies queries and routes to appropriate sources:
 
 | Query Type | Primary Sources | Fallback Sources |
 |------------|-----------------|------------------|
-| `library_docs` | context7, local corpus | exa, perplexity |
-| `general_search` | exa, perplexity, local corpus | kagi (flagged), searxng |
+| `library_docs` | context7 | exa, perplexity, local corpus (offline fallback) |
+| `general_search` | exa, perplexity | kagi (flagged), searxng, local corpus (offline fallback) |
 | `code_context` | local corpus | exa |
 | `repository` | local corpus | — |
 

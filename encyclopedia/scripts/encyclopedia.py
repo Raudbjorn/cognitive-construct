@@ -139,8 +139,8 @@ def load_source_config() -> dict[str, Any]:
             "searxng": {"priority": 40},
         },
         "routing": {
-            "library_docs": ["context7", "exa", "local_corpus"],
-            "general_search": ["exa", "perplexity", "local_corpus"],
+            "library_docs": ["context7", "exa"],
+            "general_search": ["exa", "perplexity"],
             "code_context": ["local_corpus", "exa"],
             "repository": ["local_corpus"],
         },
@@ -863,6 +863,17 @@ async def query_searxng(query: str, creds: Credentials) -> list[SearchResult]:
         set_cache(query, "searxng", [r.to_dict() for r in results], query_type="general_search")
     return results
 
+def _has_indexed_local_corpus() -> bool:
+    """Return True when at least one local root is indexed in StateStore."""
+    try:
+        from shared.state_store import StateStore
+
+        list_roots = getattr(StateStore.get_instance(), "list_local_roots", None)
+        return bool(list_roots and list_roots())
+    except Exception:
+        return False
+
+
 
 def query_local_corpus(
     query: str,
@@ -1005,6 +1016,13 @@ async def execute_search(
             target_sources.append(source)
         else:
             degradation.add_missing(source, reason or "unavailable", is_optional_source(source))
+
+    # Offline fallback: if no hosted source on this route is available and the
+    # caller did not pin explicit sources, consult the indexed local corpus so
+    # general and library_docs queries still work with zero API keys without
+    # blending local files into keyed web searches.
+    if not target_sources and not requested_sources and _has_indexed_local_corpus():
+        target_sources.append("local_corpus")
 
     # --- Phase 3: Filter by circuit breaker health ---
     registry = _get_health_registry()
@@ -1561,15 +1579,7 @@ Examples:
     requested_sources = {
         s.strip().lower() for s in (getattr(args, "sources", None) or "").split(",") if s.strip()
     }
-    local_corpus_available = False
-    try:
-        from shared.state_store import StateStore
-
-        list_roots = getattr(StateStore.get_instance(), "list_local_roots", None)
-        local_corpus_available = bool(list_roots and list_roots())
-    except Exception:
-        local_corpus_available = False
-
+    local_corpus_available = _has_indexed_local_corpus()
     needs_config = (
         (args.command == "search"
          and not args.dry_run

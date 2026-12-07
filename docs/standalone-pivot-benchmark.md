@@ -80,12 +80,12 @@ route (`742570d`), and the rubric-strip guard (`dff51ae`, verified `LEAK=0`).
 | Output form | prose report | machine JSON | prose report | machine JSON |
 
 - **Did the numbers move after the fixes?** On **V8**, fixing the destructive diff lifted
-  Arm B from **broken (`2.0/10`)** to **fully correct (`6.0–7.0/10`)** — both arms now emit
-  identical minimal patches. Globally, the headline verdict **did not move**: Arm A swept
-  **20/20** on the same-family judge's presentation-sensitive composite (`8.70 vs 5.80`),
-  while Arm B stayed ahead **20/20 vs 19/20** on objective rubric facts and ran **117×
-  faster** (`4.24 s` vs `495 s`) with zero LLM.
-- On Run 2, Arm A's one `must_contain` miss (`IE4`) and one `anti_contains` hit (`R2`,
+  Arm B from **broken (`2.0/10`)** to **fully valid (`6.0–7.0/10`)** — both arms now emit
+  identical minimal patches. Globally, the 18/1/1 → 20/0/0 movement reflects **Arm A
+  sampling variance** across fresh runs (none of the 20 tasks touches `encyclopedia` or
+  `setup.py`): Arm A swept **20/20** on presentation (`8.70 vs 5.80`), while Arm B stayed
+  ahead **20/20 vs 19/20** on objective rubric facts and ran **117× faster** (`4.24 s` vs
+  `495 s`) with zero LLM.
   writing `"no claim_defeated_in_grounded_extension flag is emitted"`) are both literal
   substring artifacts, not capability errors.
 
@@ -202,13 +202,13 @@ paired with a **thin skill/prompt wrapper** rather than a heavy standalone CLI r
    NFR-9 and `volition` NFR-7 not met.
 
 **Resolved during this work:**
-
-7. **General Encyclopedia search now works with zero keys** (`742570d`). `local_corpus` is
-   now on both `routing.general_search` and `routing.library_docs` (plus fusion weights).
-   With an indexed corpus and zero keys, both `"kubernetes auth middleware"` (`library_docs`)
-   and `"latest WAL journaling"` (`general_search`) exit `0` returning `local_corpus` hits;
-   an empty corpus with zero keys still exits `78`.
-8. **`--replacement` destructive diff fixed & AST-backed** (`e6ddb95`, `0d11369`). Now sets
+7. **General Encyclopedia search now works with zero keys via offline fallback** (`742570d` +
+   follow-up). When no hosted provider on `general_search` or `library_docs` is configured
+   and at least one directory is indexed, `execute_search` falls back to `local_corpus`
+   without blending local files into keyed web searches. With an indexed corpus and zero
+   keys, both `"kubernetes auth middleware"` (`library_docs`) and `"latest WAL journaling"`
+   (`general_search`) exit `0`; with `EXA_API_KEY` set, `--dry-run` routes to `["exa"]`
+   only; with an empty corpus and zero keys, `search` still exits `78`.
    the symbol's docstring via `ast.parse` → `node.body[0]` with absolute hunk line numbers;
    verified by a stdlib unified-diff applier in `volition/tests/test_code_edit_diff.py` and
    confirmed on foreign single- and multi-line signatures (`D6`, `D7`).

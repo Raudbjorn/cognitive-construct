@@ -86,8 +86,17 @@ route (`742570d`), and the rubric-strip guard (`dff51ae`, verified `LEAK=0`).
   `setup.py`): Arm A swept **20/20** on presentation (`8.70 vs 5.80`), while Arm B stayed
   ahead **20/20 vs 19/20** on objective rubric facts and ran **117× faster** (`4.24 s` vs
   `495 s`) with zero LLM.
+- On Run 2, Arm A's one `must_contain` miss (`IE4`) and one `anti_contains` hit (`R2`,
   writing `"no claim_defeated_in_grounded_extension flag is emitted"`) are both literal
   substring artifacts, not capability errors.
+- **Post-Run-2 CLI baseline update (`c3472fe`):** After Run 2 was judged, `c3472fe` updated
+  the CLI output shape on 6 of the 20 Arm-B tasks — `R4`/`R6`/`R7` now emit uniform JSON
+  errors on `stdout` (`R6`/`R7` exiting `78` instead of `1`), and `IE2`/`IE3`/`IE4`
+  (`consult`) now include `"partial": true` + `"degraded_reasons": ["model2vec_unavailable"]`
+  when `model2vec` is absent. Run 1/Run 2 judge composites for those 6 tasks therefore
+  reflect the pre-`c3472fe` Arm-B text; objective rubric counts (`20/20`, `0` violations)
+  and the 12-task Decisive Experiment (`decisive/run_arm_b.py` calls the library directly,
+  not the CLI) are unaffected.
 
 ---
 

@@ -124,11 +124,23 @@ class TestUniformJsonErrorContract:
     ) -> None:
         """Executing toulmin/cli.py directly as __main__ must succeed without PYTHONPATH."""
         monkeypatch.setattr(sys, "argv", [str(_CLI_PATH), "demo", "--json"])
-        # Remove rhetoric/scripts from sys.path to prove the script inserts it itself
+        # Remove rhetoric/scripts from sys.path AND purge cached toulmin* modules
+        # from sys.modules so imports must resolve via the script's own bootstrap.
         clean_path = [p for p in sys.path if Path(p).resolve() != _SCRIPTS_DIR.resolve()]
         monkeypatch.setattr(sys, "path", clean_path)
+        saved_toulmin = {
+            k: v for k, v in sys.modules.items() if k == "toulmin" or k.startswith("toulmin.")
+        }
+        for k in list(saved_toulmin):
+            sys.modules.pop(k, None)
 
-        runpy.run_path(str(_CLI_PATH), run_name="__main__")
+        try:
+            runpy.run_path(str(_CLI_PATH), run_name="__main__")
+        finally:
+            for k in [m for m in sys.modules if m == "toulmin" or m.startswith("toulmin.")]:
+                sys.modules.pop(k, None)
+            sys.modules.update(saved_toulmin)
+
         captured = capsys.readouterr()
         payload = json.loads(captured.out)
         assert payload["status"] == "success"

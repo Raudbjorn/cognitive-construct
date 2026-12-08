@@ -7,13 +7,18 @@
 #   - custom neutral --system-prompt (NO repo plan, NO project memories)
 #   - fresh isolated --session-dir per invocation (so Phase 2 has zero history from Phase 1)
 #
-# Usage: CC_DECISIVE_DIR=/tmp/cc-decisive-clean bash docs/benchmark/decisive/run_neutral_arm_a.sh
+# Usage: CC_DECISIVE_DIR=/tmp/cc-decisive bash docs/benchmark/decisive/run_neutral_arm_a.sh
 set -uo pipefail
 
-BASE="${CC_DECISIVE_DIR:-/tmp/cc-decisive-clean}"
+BASE="${CC_DECISIVE_DIR:-/tmp/cc-decisive}"
 PROJ="$BASE/foreign_project"
 OUT="$BASE/results/armA_neutral"
 SESS="$BASE/sessions_neutral"
+
+if [ ! -d "$PROJ" ]; then
+  echo "ERROR: foreign project missing at $PROJ — run docs/benchmark/decisive/build_foreign.py first" >&2
+  exit 1
+fi
 
 rm -rf "$OUT" "$SESS" "$BASE/state/armA"
 mkdir -p "$OUT" "$SESS" "$BASE/state/armA/D10" "$BASE/state/armA/D11"

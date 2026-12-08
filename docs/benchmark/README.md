@@ -13,6 +13,11 @@ worth building.
 | `run_arm_b.sh` | Invokes the repo's own CLIs for every task and records stdout/stderr/exit code/elapsed time |
 | `assemble_arm_b.py` | Builds the per-task arm-B answer artifacts and `armB.json` |
 | `aggregate.py` | Maps the blind-judge verdicts back to the arms, computes the objective rubric hits, and reports position bias |
+| `decisive/build_foreign.py` | Builds the repo-independent `ledgerflow/` microservice and 4 foreign argument graphs |
+| `decisive/tasks.json` | The 12 repo-independent tasks and their objective rubrics (`D1–D12`) |
+| `decisive/run_arm_b.py` | Runs the deterministic library (zero LLM, idempotent state dir) on `D1–D12` (~8 ms total) |
+| `decisive/run_neutral_arm_a.sh` | Runs `D5`, `D8–D11` in neutral-dir zero-memory `omp -p` processes with non-empty + broad leak audits |
+| `decisive/aggregate_decisive.py` | Re-derives the A2, A3, and combined 12-task verdicts, quality means, rubric hits, and D6/D7 patch applyability |
 
 ## Running it
 
@@ -31,6 +36,25 @@ python3 docs/benchmark/aggregate.py
 ```
 
 `CC_BENCH_DIR` defaults to `/tmp/cc-bench`.
+
+## Running the 12-task Decisive Experiment (`decisive/`)
+
+All four decisive scripts default to `CC_DECISIVE_DIR=/tmp/cc-decisive`:
+
+```bash
+python3 docs/benchmark/decisive/build_foreign.py        # builds foreign ledgerflow/ + fixtures
+python3 docs/benchmark/decisive/run_arm_b.py            # Arm B: library on foreign inputs (~8 ms)
+bash docs/benchmark/decisive/run_neutral_arm_a.sh       # Arm A3: D5, D8-D11 in neutral omp -p (LEAK_HITS=0)
+```
+
+Run the 7 pure input→output tasks (`D1–D4`, `D6–D7`, `D12`) via stateless `completion()`
+(no `cwd`, no memories, no plan text) into `$CC_DECISIVE_DIR/results/armA_clean_stateless.json`,
+score both partitions with the 2-pass order-swapped judge in `method.md`, then verify all
+published numbers:
+
+```bash
+python3 docs/benchmark/decisive/aggregate_decisive.py
+```
 
 ## Why the state directories are duplicated
 

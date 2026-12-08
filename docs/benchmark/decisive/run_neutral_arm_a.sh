@@ -46,14 +46,25 @@ run_omp() {
   if [ -n "$extra_dir" ]; then
     args+=("--add-dir=$extra_dir")
   fi
-  local t0 t1 rc
-  t0=$(date +%s)
-  omp "${args[@]}" "$prompt" >"$OUT/$id.out" 2>"$OUT/$id.err"
-  rc=$?
-  t1=$(date +%s)
+  local t0 t1 rc bytes attempt
+  for attempt in 1 2; do
+    t0=$(date +%s)
+    omp "${args[@]}" "$prompt" >"$OUT/$id.out" 2>"$OUT/$id.err"
+    rc=$?
+    t1=$(date +%s)
+    bytes=$(wc -c < "$OUT/$id.out")
+    if [ "$rc" -eq 0 ] && [ "$bytes" -gt 0 ]; then
+      break
+    fi
+    echo "WARN: $id attempt $attempt returned rc=$rc bytes=$bytes; retrying..." >&2
+  done
   printf '%s\n' "$rc" >"$OUT/$id.rc"
   printf '%s\n' "$(( t1 - t0 ))" >"$OUT/$id.sec"
-  echo "finished $id rc=$rc elapsed=$(( t1 - t0 ))s bytes=$(wc -c < "$OUT/$id.out")"
+  echo "finished $id rc=$rc elapsed=$(( t1 - t0 ))s bytes=$bytes"
+  if [ "$bytes" -eq 0 ]; then
+    echo "ERROR: $id produced 0-byte stdout after retries" >&2
+    return 1
+  fi
 }
 
 # --- Wave 1: D5, D8, D9, D10_P1, D11_P1 in parallel -------------------------
@@ -93,10 +104,19 @@ run_omp D11_P2 "read,grep,glob,bash" "$BASE/state/armA/D11" \
 
 wait
 
-# --- Automated isolation audit over every session JSONL ----------------------
-LEAK_HITS=$(grep -rnoiE "cognitive-construct|toulmin|volition|inland-empire|encyclopedia|claim_defeated_in_grounded_extension|compute_grounded_extension|<memories>|<mental_models>" "$SESS" 2>/dev/null | wc -l)
-echo "LEAK_HITS=$LEAK_HITS"
-if [ "$LEAK_HITS" -ne 0 ]; then
-  echo "ERROR: repo context or memory leaked into neutral Arm A sessions!" >&2
+# --- Automated broad isolation + non-empty audit over every session ----------
+LEAK_PAT='cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|grounded_extension|claim_defeated|a7cabf2a|583e3868|<memories>|<mental_models>|Only use memories'
+TOTAL_LEAKS=0
+EMPTY_RUNS=0
+for id in D5 D8 D9 D10_P1 D10_P2 D11_P1 D11_P2; do
+  bytes=$(wc -c < "$OUT/$id.out" 2>/dev/null || echo 0)
+  hits=$(grep -rnoiE "$LEAK_PAT" "$SESS/$id" 2>/dev/null | wc -l)
+  printf 'audit %-7s leak_hits=%d stdout_bytes=%d\n' "$id" "$hits" "$bytes"
+  TOTAL_LEAKS=$(( TOTAL_LEAKS + hits ))
+  [ "$bytes" -eq 0 ] && EMPTY_RUNS=$(( EMPTY_RUNS + 1 ))
+done
+echo "TOTAL_LEAKS=$TOTAL_LEAKS EMPTY_RUNS=$EMPTY_RUNS"
+if [ "$TOTAL_LEAKS" -ne 0 ] || [ "$EMPTY_RUNS" -ne 0 ]; then
+  echo "ERROR: isolation or non-empty stdout check failed!" >&2
   exit 1
 fi

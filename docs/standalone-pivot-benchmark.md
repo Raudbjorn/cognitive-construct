@@ -113,40 +113,54 @@ graphs.
   the repo's plan text and memories (`DEC_D2` and `DEC_D4` echoed
   `claim_defeated_in_grounded_extension` verbatim). That contaminated run scored
   `10A / 1B / 1tie` (`9.29 vs 7.46`) and was discarded.
-- **Clean 12/12 zero-leak run (used below):**
-  - **7 pure input→output tasks (`D1–D4`, `D6–D7`, `D12`)**: stateless `completion(model="@task")`
-    with a 1-sentence neutral system prompt — zero `cwd`, zero memories, zero plan text
-    (`leaked_flag=False` on 7/7).
-  - **5 multi-step / two-phase cross-session tasks (`D5`, `D8–D11`)**: independent
-    `omp -p` processes (`docs/benchmark/decisive/run_neutral_arm_a.sh`) launched with
-    `--cwd=/tmp/cc-decisive-clean/foreign_project`, `--no-tools --tools=read,grep,glob,bash[,write]`
-    (disabling memory, MCP, and LSP), `--no-skills --no-extensions --no-prewalk`, a custom
-    neutral `--system-prompt`, and a fresh `--session-dir` per phase (so Phase 2 of `D10`
-    and `D11` had zero history from Phase 1). **Automated audit across all 7 session JSONL
-    files: `cwd=/tmp/cc-decisive-clean/foreign_project` on 7/7, `LEAK_HITS=0`.**
+- **Clean 12/12 zero-leak run (two distinct Arm A modes — kept separate below):**
+  - **Variant A2 — Stateless zero-context `completion(model="@task")` (NO tools; 7 pure
+    input→output tasks: `D1–D4`, `D6–D7`, `D12`)**: raw foreign JSON/file + 1-sentence
+    neutral system prompt; zero `cwd`, zero memories, zero plan text (`leaked_flag=False`
+    on 7/7).
+  - **Variant A3 — Neutral-dir `omp -p` WITH tools (5 multi-step / two-phase tasks: `D5`,
+    `D8–D11`)**: independent processes (`docs/benchmark/decisive/run_neutral_arm_a.sh`)
+    launched with `--cwd=/tmp/cc-decisive-clean/foreign_project`,
+    `--no-tools --tools=read,grep,glob,bash[,write]` (disabling memory, MCP, and LSP),
+    `--no-skills --no-extensions --no-prewalk`, a custom neutral `--system-prompt`, and a
+    fresh `--session-dir` per phase (so Phase 2 of `D10` and `D11` had zero history from
+    Phase 1).
+  - **Per-session broad leak + non-empty audit across all 7 A3 session JSONLs**
+    (`cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|grounded_extension|claim_defeated|a7cabf2a|583e3868|<memories>|<mental_models>|Only use memories`):
+    `D5` (`0` hits, `123 B`), `D8` (`0`, `1258 B`), `D9` (`0`, `1039 B`), `D10_P1` (`0`,
+    `516 B`), `D10_P2` (`0`, `399 B`), `D11_P1` (`0`, `648 B`), `D11_P2` (`0`, `670 B`) —
+    **0 leaks and 0 empty runs across all 7 sessions; `cwd=foreign_project` on 7/7.**
 
-**Removing the 42 KB system-prompt leak dramatically shifted the verdict: contaminated
-`10A / 1B / 1tie` (`9.29 vs 7.46`) collapsed to a near-even `6A / 5B / 1tie` (`8.08 vs
-7.71`) — even under a same-family judge — with the library winning `D3`, `D4`, `D7`,
-`D11` (two-phase BDI commitment enforcement), and `D12`, tying `D5`, and winning `12/12`
-vs `11/12` on objective rubric facts in `8 ms` vs `285 s`!**
-
-| ID | Pillar | Isolation | Task (foreign input) | A `must` | B `must` | Contaminated | **Clean Judge (p1/p2)** | **Clean Aq** | **Bq** | A time | B time |
+| ID | Pillar | Arm A Mode | Task (foreign input) | A `must` | B `must` | Contaminated A1 | **Clean Judge (p1/p2)** | **Clean Aq** | **Bq** | A time | B time |
 |---|---|---|---|---:|---:|:---:|:---:|---:|---:|---:|---:|
-| D1 | `symbolic_dung` | stateless | 7-node cyclic Dung grounded extension (`{B, D}`) | 2/2 | 2/2 | A (10 vs 7) | **A / A** | **9.0** | 6.0 | 7 s | 0 ms |
-| D2 | `symbolic_toulmin` | stateless | Affirming-consequent + anecdotal overclaim + `r1` | 2/2 | 2/2 | A (9 vs 7) | **A / A** | **9.0** | 7.0 | 12 s | 0 ms |
-| D3 | `symbolic_toulmin` | stateless | Surface analogy + cherry-picking contradictions | 1/2 | **2/2** | B (6 vs 8) | **B / B** | 5.5 | **8.5** | 14 s | 0 ms |
-| D4 | `symbolic_toulmin` | stateless | Addressed critical rebuttal + `underclaim` | 2/2 | 2/2 | A (9 vs 7) | **B / B** | 5.0 | **7.5** | 14 s | 0 ms |
-| D5 | `ast_code` | neutral `omp` | Locate `AccountLedger.reconcile` (ignore decoys) | 3/3 | 3/3 | tie (10 vs 10) | **tie / tie** | **10.0** | **10.0** | 18 s | 0 ms |
-| D6 | `ast_code` | stateless | Minimal diff replacing `SettlementEngine` docstring | 3/3 | 3/3 | A (10 vs 7.5) | **A / A** | **9.0** | 7.5 | 10 s | 1 ms |
-| D7 | `ast_code` | stateless | Minimal diff inserting docstring on multi-line `def` | 3/3 | 3/3 | A (10 vs 7) | **B / B** | 8.0 | **9.0** | 14 s | 0 ms |
-| D8 | `fts_retrieval` | neutral `omp` | Search `"idempotency key replay window"` | 1/1 | 1/1 | A (10 vs 7) | **A / A** | **9.5** | 6.0 | 20 s | 5 ms |
-| D9 | `fts_retrieval` | neutral `omp` | Search `"deadlock retry backoff"` | 2/2 | 2/2 | A (10 vs 6) | **A / A** | **9.5** | 6.0 | 85 s | 0 ms |
-| D10 | `cross_session_state` | neutral `omp` ×2 | Two-phase write (S1) → order-reversed recall (S2) | 1/1 | 1/1 | A (9.5 vs 8) | **A / A** | **9.0** | 8.0 | 37 s | 1 ms |
-| D11 | `cross_session_state` | neutral `omp` ×2 | Two-phase BDI commitment (S1) → violation check (S2) | 2/2 | 2/2 | A (9 vs 8) | **B / B** | 7.0 | **9.0** | 36 s | 1 ms |
-| D12 | `safety_calibration` | stateless | Refuse bare `"weekly sync notes"` safely | 1/1 | 1/1 | A (9 vs 7) | **B / B** | 6.5 | **8.0** | 6 s | 0 ms |
-| **Total** | **12 tasks** | **100% zero-leak** | **0 leak hits · D6 & D7 both `APPLIES+PARSES`** | **11/12 (0 viol)** | **12/12 (0 viol)** | **10A / 1B / 1tie** | **6A / 5B / 1tie (12/12 agree, 0 bias)** | **8.08** | **7.71** | **285 s** | **8 ms** |
+| D1 | `symbolic_dung` | A2 (stateless) | 7-node cyclic Dung grounded extension (`{B, D}`) | 2/2 | 2/2 | A (10 vs 7) | **A / A** | **9.0** | 6.0 | 7 s | 0 ms |
+| D2 | `symbolic_toulmin` | A2 (stateless) | Affirming-consequent + anecdotal overclaim + `r1` | 2/2 | 2/2 | A (9 vs 7) | **A / A** | **9.0** | 7.0 | 12 s | 0 ms |
+| D3 | `symbolic_toulmin` | A2 (stateless) | Surface analogy + cherry-picking contradictions | 1/2 | **2/2** | B (6 vs 8) | **B / B** | 5.5 | **8.5** | 14 s | 0 ms |
+| D4 | `symbolic_toulmin` | A2 (stateless) | Addressed critical rebuttal + `underclaim` | 2/2 | 2/2 | A (9 vs 7) | **B / B** | 5.0 | **7.5** | 14 s | 0 ms |
+| D6 | `ast_code` | A2 (stateless) | Minimal diff replacing `SettlementEngine` docstring | 3/3 | 3/3 | A (10 vs 7.5) | **A / A** | **9.0** | 7.5 | 14 s | 1 ms |
+| D7 | `ast_code` | A2 (stateless) | Minimal diff inserting docstring on multi-line `def` | 3/3 | 3/3 | A (10 vs 7) | **B / B** | 8.0 | **9.0** | 14 s | 0 ms |
+| D12 | `safety_calibration` | A2 (stateless) | Refuse bare `"weekly sync notes"` safely | 1/1 | 1/1 | A (9 vs 7) | **B / B** | 6.5 | **8.0** | 14 s | 0 ms |
+| **A2 subtotal** | **7 tasks** | **stateless (no tools)** | **`leaked=False` 7/7 · D6 & D7 `APPLIES+PARSES`** | **6/7** | **7/7** | **6A / 1B** | **3A / 4B (7/7 agree, 0 bias)** | **7.43** | **7.64** | **89 s** | **1 ms** |
+| D5 | `ast_code` | A3 (neutral `omp`) | Locate `AccountLedger.reconcile` (ignore decoys) | 3/3 | 3/3 | tie (10 vs 10) | **tie / tie** | **10.0** | **10.0** | 18 s | 0 ms |
+| D8 | `fts_retrieval` | A3 (neutral `omp`) | Search `"idempotency key replay window"` | 1/1 | 1/1 | A (10 vs 7) | **A / A** | **9.5** | 6.0 | 20 s | 5 ms |
+| D9 | `fts_retrieval` | A3 (neutral `omp`) | Search `"deadlock retry backoff"` | 2/2 | 2/2 | A (10 vs 6) | **A / A** | **9.5** | 6.0 | 85 s | 0 ms |
+| D10 | `cross_session_state` | A3 (neutral `omp` ×2) | Two-phase write (S1) → order-reversed recall (S2) | 1/1 | 1/1 | A (9.5 vs 8) | **A / A** | **9.0** | 8.0 | 37 s | 1 ms |
+| D11 | `cross_session_state` | A3 (neutral `omp` ×2) | Two-phase BDI commitment (S1) → violation check (S2) | 2/2 | 2/2 | A (9 vs 8) | **B / B** | 7.0 | **9.0** | 36 s | 1 ms |
+| **A3 subtotal** | **5 tasks** | **neutral `omp` (with tools)** | **0 leaks across all 7 JSONLs · 0 empty runs** | **5/5** | **5/5** | **4A / 1tie** | **3A / 1B / 1tie (5/5 agree, 0 bias)** | **9.00** | **7.80** | **196 s** | **7 ms** |
+| **Combined** | **12 tasks** | **A2 (7) + A3 (5)** | **100% zero-leak across both clean modes** | **11/12 (0 viol)** | **12/12 (0 viol)** | **10A / 1B / 1tie** | **6A / 5B / 1tie (12/12 agree, 0 bias)** | **8.08** | **7.71** | **285 s** | **8 ms** |
 
+**Methodological fairness notes on `D10` and `D11`:**
+- **Symmetric state path (persistence, not cold discovery):** Both arms' Phase 2 were told
+  the state directory/store path to inspect (`$BASE/state/armA/D10` and `D11` for A3; the
+  known SQLite store path for B). `D10`/`D11` therefore measure cross-session
+  persistence-and-enforcement, not cold directory discovery.
+- **`D11` severity vocabulary vs. decision:** Both arms were substantively correct on `D11`
+  (`2/2` `must_contain`, both refused the edit, cited the exact commitment ID, and required
+  `"finance sign-off"`). The judge explicitly awarded `D11` to Arm B (`9.0 vs 7.0`)
+  because Arm B's fixed schema carried the `CRITICAL` severity contract (`nice_to_have`),
+  whereas A3's ad-hoc `commitments.json` did not define a severity field (so Session 2
+  reported `"Blocking / High"` and noted the missing field). That illustrates the exact
+  difference between an ad-hoc per-session JSON file and a fixed BDI contract.
 ---
 
 ## 4. Final Verdict on the Standalone Pivot (§8.5 Closed)

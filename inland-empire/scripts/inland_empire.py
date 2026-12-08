@@ -936,6 +936,18 @@ def _keyword_overlap_score(text: str, query: str) -> float:
     return round(min(0.85, matches / len(q_tokens)), 4)
 
 
+def _embedding_degraded_reasons() -> list[str]:
+    """Return degradation reasons when the static embedding model is unavailable."""
+    try:
+        from shared.embeddings import is_embedding_model_available
+
+        if not is_embedding_model_available():
+            return ["model2vec_unavailable"]
+    except ImportError:
+        return ["model2vec_unavailable"]
+    return []
+
+
 def _rank_memory_entries(entries: list[MemoryEntry], query: str) -> list[MemoryEntry]:
     """Deduplicate and rank MemoryEntry items by semantic relevance to query.
 
@@ -1190,6 +1202,10 @@ class InlandEmpire:
 
         ranked_entries = _rank_memory_entries(all_entries, query)
 
+        degraded_reasons = _embedding_degraded_reasons()
+        if degraded_reasons:
+            partial = True
+
         results = [
             {
                 "summary": e.summary,
@@ -1210,9 +1226,9 @@ class InlandEmpire:
                 "depth": depth.value,
                 "results": results,
                 "partial": partial,
+                "degraded_reasons": degraded_reasons,
             },
         }
-
     # --- surface ---
 
     async def surface(
@@ -1278,17 +1294,9 @@ class InlandEmpire:
 
         # Semantic ranking degrades to lexical overlap when the static
         # embedding model is unavailable — make that visible, never silent.
-        degraded_reasons: list[str] = []
-        try:
-            from shared.embeddings import is_embedding_model_available
-
-            if not is_embedding_model_available():
-                degraded_reasons.append("model2vec_unavailable")
-        except ImportError:
-            degraded_reasons.append("model2vec_unavailable")
+        degraded_reasons = _embedding_degraded_reasons()
         if degraded_reasons:
             partial = True
-
         associations = []
         for entry in filtered:
             score = entry.score or 0.0

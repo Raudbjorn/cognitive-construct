@@ -95,13 +95,25 @@ class TestInlandEmpireEndToEnd:
 
         consulted = await empire.consult("auth", depth=ie.SearchDepth.DEEP)
         assert consulted["status"] == "ok"
-        assert consulted["result"]["partial"] is False
+        expected_degraded = ie._embedding_degraded_reasons()
+        assert consulted["result"]["degraded_reasons"] == expected_degraded
+        assert consulted["result"]["partial"] is bool(expected_degraded)
         summaries = [item["summary"] for item in consulted["result"]["results"]]
         assert len(summaries) == 3
         # Results carry scores and are sorted descending
         scores = [item["score"] for item in consulted["result"]["results"]]
         assert scores == sorted(scores, reverse=True)
 
+        # Verify consult flips partial/degraded_reasons accurately when embeddings are available
+        with patch("shared.embeddings.is_embedding_model_available", return_value=True):
+            healthy = await empire.consult("auth", depth=ie.SearchDepth.DEEP)
+        assert healthy["result"]["partial"] is False
+        assert healthy["result"]["degraded_reasons"] == []
+
+        with patch("shared.embeddings.is_embedding_model_available", return_value=False):
+            degraded = await empire.consult("auth", depth=ie.SearchDepth.DEEP)
+        assert degraded["result"]["partial"] is True
+        assert degraded["result"]["degraded_reasons"] == ["model2vec_unavailable"]
     @pytest.mark.asyncio
     async def test_remember_rejects_empty_input(self, empire: ie.InlandEmpire) -> None:
         res = await empire.remember("   ")

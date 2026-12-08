@@ -209,25 +209,26 @@ competing with a host LLM on prose reasoning. Instead, ship a two-layer architec
 **Still open (polish for the library + thin CLI surface):**
 
 1. **`rhetoric plan` has no offline path.** Its headline command shells out to an LLM
-   provider; with no key it exits 1 with *"No LLM provider configured"*. Both arms failed
-   R6 and R7. Only `validate` and `demo` are offline; `plan` should be documented strictly
-   as an optional LLM adapter.
-2. **The error contract is not uniform across skills.** `volition query llm` prints JSON to
-   **stdout** with exit 78; `rhetoric validate` prints pydantic text to **stderr** with
-   exit 1; `rhetoric plan` prints text to stderr (JSON only with `--json`).
-3. **`rhetoric/scripts/toulmin/cli.py` is not runnable as a script** — `python3
-   rhetoric/scripts/toulmin/cli.py` fails with `ModuleNotFoundError: No module named
-   'toulmin'`; it only works via `rhetoric.py` or `PYTHONPATH=rhetoric/scripts python3 -m toulmin.cli`.
-4. **Degradation reporting is inconsistent.** `surface` reports `partial: true` plus
-   `degraded_reasons: ["model2vec_unavailable"]`; `consult` returns `"partial": false` while
-   printing the same degradation warning to stderr.
-5. **`model2vec` is a base dependency in `pyproject.toml` but absent from the default venv**,
+   provider; with no key it exits `78` (`configuration_required` JSON on `stdout`). Only
+   `validate` and `demo` are offline; `plan` should be documented strictly as an optional
+   LLM adapter.
+2. **`model2vec` is a base dependency in `pyproject.toml` but absent from the default venv**,
    so every skill degrades to lexical/FTS5 until the venv is re-synced. Both SPECs now state
    the measured 29,528×256 F32 footprint (`30,236,760 B`, ~29 MB) and mark `encyclopedia`
    NFR-9 and `volition` NFR-7 not met.
 
 **Resolved during this work:**
 
+- **Uniform JSON error contract across skills.** `rhetoric/scripts/toulmin/cli.py` now
+  emits structured JSON errors on `stdout` with matching exit codes (`78` for missing LLM
+  provider on `plan`, `2` for missing file or `EngineError`, `1` for invalid graph JSON),
+  matching `volition`, `encyclopedia`, and `shared.config_check`.
+- **`rhetoric/scripts/toulmin/cli.py` runnable directly as a script.** Inserts
+  `rhetoric/scripts` onto `sys.path` before importing `toulmin.*` and supports `--json` on
+  `plan`, `validate`, and `demo`.
+- **Consistent degradation reporting in Inland Empire.** `consult()` and `surface()` now
+  share `_embedding_degraded_reasons()`, setting `partial: true` and
+  `degraded_reasons: ["model2vec_unavailable"]` whenever `model2vec` is unavailable.
 6. **§8.5 decisive experiment closed cleanly (`12/12` zero-leak, `LEAK_HITS=0`)** — see §3–§4
    and `docs/benchmark/decisive/run_neutral_arm_a.sh`.
 7. **General Encyclopedia search now works with zero keys via offline fallback** (`742570d`,

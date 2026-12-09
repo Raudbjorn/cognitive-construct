@@ -152,6 +152,7 @@ class StateStore:
                     taint_flagged INTEGER NOT NULL DEFAULT 0,
                     duration_ms INTEGER NOT NULL DEFAULT 0,
                     output_summary TEXT NOT NULL DEFAULT '',
+                    output_json TEXT,
                     updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_step_executions_plan
@@ -214,7 +215,10 @@ class StateStore:
                 conn.execute(
                     "ALTER TABLE step_executions ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0"
                 )
-
+            if "output_json" not in cols:
+                conn.execute(
+                    "ALTER TABLE step_executions ADD COLUMN output_json TEXT"
+                )
     # ------------------------------------------------------------------
     # Source health (circuit breakers)
     # ------------------------------------------------------------------
@@ -484,8 +488,8 @@ class StateStore:
                     effect_id, plan_id, step_id, handler, action,
                     pre_state_hash, post_state_hash, status,
                     committed, postcondition_ok, taint_flagged,
-                    duration_ms, output_summary, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    duration_ms, output_summary, output_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(effect_id) DO UPDATE SET
                     post_state_hash = excluded.post_state_hash,
                     status = excluded.status,
@@ -494,6 +498,7 @@ class StateStore:
                     taint_flagged = excluded.taint_flagged,
                     duration_ms = excluded.duration_ms,
                     output_summary = excluded.output_summary,
+                    output_json = COALESCE(excluded.output_json, step_executions.output_json),
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -510,6 +515,11 @@ class StateStore:
                     int(bool(record.get("taint_flagged", False))),
                     int(record.get("duration_ms", 0)),
                     str(record.get("output_summary", ""))[:500],
+                    (
+                        json.dumps(record["output_data"], default=str)
+                        if "output_data" in record and record["output_data"] is not None
+                        else None
+                    ),
                     str(record["updated_at"]),
                 ),
             )
@@ -523,6 +533,15 @@ class StateStore:
             ).fetchone()
             if not row:
                 return None
+            output_data: dict[str, Any] | None = None
+            raw_output_json = row["output_json"] if "output_json" in row.keys() else None
+            if raw_output_json:
+                try:
+                    parsed = json.loads(raw_output_json)
+                    if isinstance(parsed, dict):
+                        output_data = parsed
+                except (ValueError, TypeError):
+                    output_data = None
             return {
                 "effect_id": row["effect_id"],
                 "plan_id": row["plan_id"],
@@ -537,6 +556,7 @@ class StateStore:
                 "taint_flagged": bool(row["taint_flagged"]),
                 "duration_ms": int(row["duration_ms"]) if "duration_ms" in row.keys() else 0,
                 "output_summary": row["output_summary"],
+                "output_data": output_data,
                 "updated_at": row["updated_at"],
             }
 
@@ -601,7 +621,7 @@ class StateStore:
         Every token is quoted so that punctuation and FTS operators in the
         query cannot reach the parser as syntax.
         """
-        tokens = re.findall(r"[A-Za-z0-9_]+", query or "")
+        tokens = re.findall(r"\w+", query or "", flags=re.UNICODE)
         if not tokens:
             return ""
         return " OR ".join(f'"{tok}"' for tok in tokens)
@@ -642,6 +662,23 @@ class StateStore:
         """Delete every document indexed under a root; returns rows removed."""
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM local_documents WHERE root = ?", (str(root),))
+            return cur.rowcount or 0
+
+    def prune_local_documents(self, root: str, keep_paths: set[str]) -> int:
+        """Delete documents under ``root`` whose path is not in ``keep_paths``."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT path FROM local_documents WHERE root = ?",
+                (str(root),),
+            ).fetchall()
+            stale = [row["path"] for row in rows if row["path"] not in keep_paths]
+            if not stale:
+                return 0
+            placeholders = ",".join("?" for _ in stale)
+            cur = conn.execute(
+                f"DELETE FROM local_documents WHERE root = ? AND path IN ({placeholders})",
+                [str(root), *stale],
+            )
             return cur.rowcount or 0
 
     def list_local_roots(self) -> list[dict[str, Any]]:

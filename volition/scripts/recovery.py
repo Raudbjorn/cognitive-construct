@@ -22,10 +22,10 @@ from enum import Enum
 from typing import Any
 
 try:
-    from .handlers import ReversibilityClass
+    from .handlers import ReversibilityClass, get_handler
     from .planner import PlanStep, ancestor_subgraph
 except ImportError:
-    from handlers import ReversibilityClass
+    from handlers import ReversibilityClass, get_handler
     from planner import PlanStep, ancestor_subgraph
 
 
@@ -244,21 +244,31 @@ class RecoveryController:
                 remaining_budget=rem,
             )
 
-        # 3. Dependency-scoped rollback if step has upstream ancestors in a multi-step DAG
+        # 3. Dependency-scoped rollback if step has replayable (non-irreversible)
+        #    upstream ancestors in a multi-step DAG. Never include irreversible
+        #    ancestors in rollback targets (Constitution Rule 6).
         ancestors = ancestor_subgraph(steps, failed_step.step_id)
         if len(ancestors) > 1:
-            ordered_targets = tuple(s.step_id for s in steps if s.step_id in ancestors)
-            return RecoveryDecision(
-                mode=RecoveryMode.DEPENDENCY_ROLLBACK,
-                target_step_ids=ordered_targets,
-                diagnosis=(
-                    f"Rewinding dependency subgraph {list(ordered_targets)} for failed step "
-                    f"'{failed_step.step_id}' while preserving {preserved_facts_count} ledger facts"
-                ),
-                preserved_facts_count=preserved_facts_count,
-                remaining_budget=rem,
-            )
-
+            replayable_ancestors: list[str] = []
+            for s in steps:
+                if s.step_id not in ancestors or s.step_id == failed_step.step_id:
+                    continue
+                h_cfg = get_handler(s.handler)
+                if h_cfg is not None and h_cfg.reversibility == "irreversible":
+                    continue
+                replayable_ancestors.append(s.step_id)
+            if replayable_ancestors:
+                ordered_targets = tuple(replayable_ancestors + [failed_step.step_id])
+                return RecoveryDecision(
+                    mode=RecoveryMode.DEPENDENCY_ROLLBACK,
+                    target_step_ids=ordered_targets,
+                    diagnosis=(
+                        f"Rewinding dependency subgraph {list(ordered_targets)} for failed step "
+                        f"'{failed_step.step_id}' while preserving {preserved_facts_count} ledger facts"
+                    ),
+                    preserved_facts_count=preserved_facts_count,
+                    remaining_budget=rem,
+                )
         # 4. Clean restart for standalone reversible/read step with diagnosis
         return RecoveryDecision(
             mode=RecoveryMode.CLEAN_RESTART,

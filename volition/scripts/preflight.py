@@ -415,7 +415,12 @@ def pass_information_flow(plan: ActionPlan) -> PassResult:
     flags: list[PreflightFlag] = []
     step_sensitivity: dict[str, set[str]] = {}
 
-    for step in plan.steps:
+    try:
+        ordered_steps = topological_sort(plan.steps)
+    except CyclicDependencyError:
+        ordered_steps = list(plan.steps)
+
+    for step in ordered_steps:
         detected: set[str] = set()
         blob = f"{step.action} {' '.join(str(v) for v in step.inputs.values())}"
         for label, pat in _SENSITIVE_PATTERNS:

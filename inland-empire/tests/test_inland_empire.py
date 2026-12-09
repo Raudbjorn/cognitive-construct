@@ -169,3 +169,40 @@ class TestInlandEmpireEndToEnd:
         remaining = await empire.consult("auth", memory_type=ie.MemoryType.CONTEXT)
         assert len(remaining["result"]["results"]) == 1
         assert remaining["result"]["results"][0]["summary"] == "fresh auth note"
+
+    @pytest.mark.asyncio
+    async def test_forget_multiword_query_is_selective(
+        self, empire: ie.InlandEmpire
+    ) -> None:
+        await empire.remember("Alice production password is xyz", memory_type=ie.MemoryType.FACT)
+        await empire.remember("Bob production password is abc", memory_type=ie.MemoryType.FACT)
+        await empire.remember("Alice prefers dark mode", memory_type=ie.MemoryType.FACT)
+
+        deleted = await empire.forget("Alice password", memory_type=ie.MemoryType.FACT)
+        assert deleted["status"] == "ok"
+        assert deleted["result"]["deleted"] == 1
+
+        bob = await empire.consult("Bob production password", memory_type=ie.MemoryType.FACT)
+        assert any("Bob production password" in r["summary"] for r in bob["result"]["results"])
+        alice_theme = await empire.consult("dark mode", memory_type=ie.MemoryType.FACT)
+        assert any("Alice prefers dark mode" in r["summary"] for r in alice_theme["result"]["results"])
+
+    @pytest.mark.asyncio
+    async def test_fts_search_deduplicates_entities_before_limit(
+        self, tmp_path: Path
+    ) -> None:
+        from memory_libsql.client import MemoryClient
+        from memory_libsql.types import Entity
+
+        client = MemoryClient(url=f"file:{tmp_path / 'dedup.db'}")
+        assert (await client.initialize()).is_ok()
+        await client.create_entities([
+            Entity(name="alpha_ent", entity_type="fact", observations=["alpha one", "alpha two", "alpha three"]),
+            Entity(name="beta_ent", entity_type="fact", observations=["alpha beta"]),
+            Entity(name="gamma_ent", entity_type="fact", observations=["alpha gamma"]),
+        ])
+        res = await client.search_entities("alpha gamma", limit=3)
+        await client.close()
+        assert res.is_ok()
+        names = {e.name for e in res.value}
+        assert names == {"alpha_ent", "beta_ent", "gamma_ent"}

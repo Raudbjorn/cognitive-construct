@@ -275,11 +275,26 @@ async def _dispatch_handler(
 # (arXiv:2612.02524v1 + arXiv:2612.04866v1)
 # ---------------------------------------------------------------------------
 
-def compute_effect_id(plan_id: str, step: PlanStep) -> str:
-    """Compute a deterministic effect identity for idempotent step tracking."""
-    raw = f"{plan_id}:{step.step_id}:{step.handler}:{step.action}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+def compute_effect_id(
+    plan_id: str,
+    step: PlanStep,
+    inputs: dict[str, Any] | None = None,
+) -> str:
+    """Compute a deterministic effect identity for idempotent step tracking.
 
+    Includes canonicalized step inputs (excluding volatile recovery metadata)
+    so reusing a plan with changed target inputs never falsely replays an
+    earlier execution.
+    """
+    effective_inputs = step.inputs if inputs is None else inputs
+    clean_inputs = {
+        k: v
+        for k, v in (effective_inputs or {}).items()
+        if k not in ("recovery_diagnosis", "preserved_facts")
+    }
+    inputs_json = json.dumps(clean_inputs, sort_keys=True, default=str) if clean_inputs else ""
+    raw = f"{plan_id}:{step.step_id}:{step.handler}:{step.action}:{inputs_json}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 def _hash_file(path_str: str | None) -> str | None:
     """Compute SHA-256 hash of a target file for optimistic concurrency."""
@@ -365,23 +380,80 @@ async def _run_single_step(
     t0 = time.perf_counter()
     active_handler = override_handler or step.handler
 
-    # Safe Continuation: idempotency check against durable ledger
-    if state_store is not None and not skip_idempotency:
-        prior_exec = state_store.get_step_execution(effect_id)
-        if prior_exec and prior_exec.get("committed") and prior_exec.get("postcondition_ok"):
-            replay_result = {
-                "status": "success",
-                "summary": prior_exec.get("output_summary", "idempotent replay"),
-                "idempotent_replay": True,
-                "effect_id": effect_id,
-            }
-            return replay_result, [], True, None, prior_exec.get("pre_state_hash"), prior_exec.get("post_state_hash"), 0
-
-    # Safe Continuation: optimistic concurrency check if expected_pre_hash given
     target_path = resolved.get("target_path") or resolved.get("file")
     pre_hash = _hash_file(str(target_path)) if target_path else None
     expected_pre = resolved.get("expected_pre_hash")
-    if expected_pre and pre_hash is not None and pre_hash != expected_pre:
+
+    # Safe Continuation: idempotency & pending-effect check against durable ledger
+    if state_store is not None and not skip_idempotency:
+        prior_exec = state_store.get_step_execution(effect_id)
+        if prior_exec and prior_exec.get("committed") and prior_exec.get("postcondition_ok"):
+            # Verify live target still matches recorded post_state_hash before accepting replay
+            recorded_post = prior_exec.get("post_state_hash")
+            if recorded_post is not None and target_path and pre_hash != recorded_post:
+                conflict_result: dict[str, Any] = {
+                    "status": "error",
+                    "message": (
+                        f"Persisted post-state mismatch on '{target_path}': "
+                        f"expected hash {recorded_post}, found {pre_hash}"
+                    ),
+                    "code": "STALE_STATE_CONFLICT",
+                    "effect_id": effect_id,
+                }
+                return (
+                    conflict_result,
+                    [],
+                    False,
+                    "stale_state_conflict",
+                    pre_hash,
+                    pre_hash,
+                    int((time.perf_counter() - t0) * 1000),
+                )
+            prior_data = prior_exec.get("output_data")
+            if isinstance(prior_data, dict):
+                replay_result: dict[str, Any] = {
+                    **prior_data,
+                    "status": "success",
+                    "summary": prior_data.get(
+                        "summary", prior_exec.get("output_summary", "idempotent replay")
+                    ),
+                    "idempotent_replay": True,
+                    "effect_id": effect_id,
+                }
+            else:
+                replay_result = {
+                    "status": "success",
+                    "summary": prior_exec.get("output_summary", "idempotent replay"),
+                    "idempotent_replay": True,
+                    "effect_id": effect_id,
+                }
+            return replay_result, [], True, None, prior_exec.get("pre_state_hash"), recorded_post, 0
+
+        if prior_exec and prior_exec.get("status") == "pending":
+            h_cfg = get_handler(active_handler)
+            if h_cfg is not None and h_cfg.reversibility == "irreversible":
+                pending_result: dict[str, Any] = {
+                    "status": "error",
+                    "message": (
+                        f"Pending irreversible effect '{effect_id}' for step '{step.step_id}' "
+                        f"({active_handler}) requires manual reconciliation before redispatching"
+                    ),
+                    "code": "PENDING_IRREVERSIBLE_EFFECT",
+                    "effect_id": effect_id,
+                }
+                return (
+                    pending_result,
+                    [],
+                    False,
+                    "pending_irreversible_effect",
+                    pre_hash,
+                    pre_hash,
+                    int((time.perf_counter() - t0) * 1000),
+                )
+
+    # Safe Continuation: optimistic concurrency check if expected_pre_hash given
+    # Reject missing/unreadable targets (pre_hash is None) when an explicit hash was expected.
+    if expected_pre and pre_hash != expected_pre:
         result: dict[str, Any] = {
             "status": "error",
             "message": (
@@ -391,7 +463,6 @@ async def _run_single_step(
             "code": "STALE_STATE_CONFLICT",
         }
         return result, [], False, "stale_state_conflict", pre_hash, pre_hash, int((time.perf_counter() - t0) * 1000)
-
     if state_store is not None:
         state_store.record_step_execution({
             "effect_id": effect_id,
@@ -497,8 +568,8 @@ async def execute_plan(
     recovery_ctrl = RecoveryController(max_budget=max(0, int(recovery_budget)))
 
     for step in ordered_steps:
-        effect_id = compute_effect_id(plan.plan_id, step)
         resolved = resolve_inputs(step.inputs, step_outputs)
+        effect_id = compute_effect_id(plan.plan_id, step, resolved)
 
         result, attempted_fallbacks, post_ok, taint_reason, pre_hash, post_hash, duration_ms = (
             await _run_single_step(
@@ -510,7 +581,7 @@ async def execute_plan(
             )
         )
 
-        # Short-circuit on idempotent replay
+        # Short-circuit on idempotent replay, preserving the original step output
         if result.get("idempotent_replay"):
             outcome = ActionOutcome(
                 plan_id=plan.plan_id,
@@ -519,12 +590,11 @@ async def execute_plan(
                 status="success",
                 duration_ms=0,
                 output_summary=result.get("summary", "idempotent replay"),
-                data={"status": "success", "idempotent_replay": True, "effect_id": effect_id},
+                data=result,
             )
             outcomes.append(outcome)
-            step_outputs[step.step_id] = outcome.data
+            step_outputs[step.step_id] = result
             continue
-
         is_success = result.get("status") == "success" and post_ok
         taint_flagged = bool(result.get("tainted") or result.get("code") == "STALE_STATE_CONFLICT")
         recovery_trace: list[dict[str, Any]] = []
@@ -558,29 +628,56 @@ async def execute_plan(
             }
 
             if decision.mode == RecoveryMode.DEPENDENCY_ROLLBACK:
-                # Re-execute ancestor dependencies in order before retrying failed step
+                # Re-execute reversible/read ancestor dependencies in order before retrying failed step.
+                # Never replay irreversible ancestors, and recompute any already-completed descendants
+                # whose upstream inputs were invalidated by the rollback.
                 rollback_ok = True
+                replayed_ancestors: set[str] = set()
                 for anc_id in decision.target_step_ids:
                     if anc_id == step.step_id:
                         continue
                     anc_step = step_by_id.get(anc_id)
                     if anc_step is None:
                         continue
+                    anc_cfg = get_handler(anc_step.handler)
+                    if anc_cfg is not None and anc_cfg.reversibility == "irreversible":
+                        continue
+                    anc_resolved = resolve_inputs(anc_step.inputs, step_outputs)
                     anc_inputs = {
-                        **resolve_inputs(anc_step.inputs, step_outputs),
+                        **anc_resolved,
                         "recovery_diagnosis": decision.diagnosis,
                         "preserved_facts": fact_ledger.facts_for_summary(),
                     }
-                    anc_res, _, anc_ok, _, _, _, _ = await _run_single_step(
+                    anc_eff_id = compute_effect_id(plan.plan_id, anc_step, anc_resolved)
+                    anc_res, _, anc_ok, _, anc_pre, anc_post, anc_ms = await _run_single_step(
                         plan,
                         anc_step,
                         anc_inputs,
                         state_store=state_store,
-                        effect_id=compute_effect_id(plan.plan_id, anc_step),
+                        effect_id=anc_eff_id,
                         skip_idempotency=True,
                     )
                     if anc_res.get("status") == "success" and anc_ok:
+                        replayed_ancestors.add(anc_step.step_id)
                         step_outputs[anc_step.step_id] = anc_res
+                        if state_store is not None:
+                            state_store.record_step_execution({
+                                "effect_id": anc_eff_id,
+                                "plan_id": plan.plan_id,
+                                "step_id": anc_step.step_id,
+                                "handler": anc_step.handler,
+                                "action": anc_step.action,
+                                "pre_state_hash": anc_pre,
+                                "post_state_hash": anc_post,
+                                "status": "success",
+                                "committed": True,
+                                "postcondition_ok": True,
+                                "taint_flagged": False,
+                                "duration_ms": anc_ms,
+                                "output_summary": anc_res.get("summary", anc_res.get("message", ""))[:500],
+                                "output_data": anc_res,
+                                "updated_at": datetime.now(timezone.utc).isoformat(),
+                            })
                         fact_ledger.record(
                             anc_step.step_id,
                             anc_step.handler,
@@ -590,6 +687,78 @@ async def execute_plan(
                     else:
                         rollback_ok = False
                         break
+
+                # Invalidate and recompute already-completed descendants of any replayed ancestor
+                # so downstream consumers never mix outputs from two different ancestor executions.
+                if rollback_ok and replayed_ancestors:
+                    invalidated: set[str] = set()
+                    completed_ids = {o.step_id for o in outcomes}
+                    for cand in ordered_steps:
+                        if cand.step_id == step.step_id or cand.step_id in replayed_ancestors:
+                            continue
+                        if cand.step_id not in completed_ids:
+                            continue
+                        if any(dep in replayed_ancestors or dep in invalidated for dep in cand.depends_on):
+                            invalidated.add(cand.step_id)
+                    for cand in ordered_steps:
+                        if cand.step_id not in invalidated:
+                            continue
+                        cand_cfg = get_handler(cand.handler)
+                        if cand_cfg is not None and cand_cfg.reversibility == "irreversible":
+                            rollback_ok = False
+                            break
+                        cand_resolved = resolve_inputs(cand.inputs, step_outputs)
+                        cand_eff_id = compute_effect_id(plan.plan_id, cand, cand_resolved)
+                        cand_res, _, cand_ok, _, cand_pre, cand_post, cand_ms = await _run_single_step(
+                            plan,
+                            cand,
+                            cand_resolved,
+                            state_store=state_store,
+                            effect_id=cand_eff_id,
+                            skip_idempotency=True,
+                        )
+                        if cand_res.get("status") == "success" and cand_ok:
+                            step_outputs[cand.step_id] = cand_res
+                            if state_store is not None:
+                                state_store.record_step_execution({
+                                    "effect_id": cand_eff_id,
+                                    "plan_id": plan.plan_id,
+                                    "step_id": cand.step_id,
+                                    "handler": cand.handler,
+                                    "action": cand.action,
+                                    "pre_state_hash": cand_pre,
+                                    "post_state_hash": cand_post,
+                                    "status": "success",
+                                    "committed": True,
+                                    "postcondition_ok": True,
+                                    "taint_flagged": False,
+                                    "duration_ms": cand_ms,
+                                    "output_summary": cand_res.get("summary", cand_res.get("message", ""))[:500],
+                                    "output_data": cand_res,
+                                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                                })
+                            for idx_out, prev_out in enumerate(outcomes):
+                                if prev_out.step_id == cand.step_id:
+                                    outcomes[idx_out] = ActionOutcome(
+                                        plan_id=plan.plan_id,
+                                        step_id=cand.step_id,
+                                        handler=cand.handler,
+                                        status="success",
+                                        duration_ms=cand_ms,
+                                        output_summary=cand_res.get("summary", cand_res.get("message", ""))[:500],
+                                        data={
+                                            **cand_res,
+                                            "effect_id": cand_eff_id,
+                                            "postcondition_ok": True,
+                                            "replayed_after_rollback": True,
+                                            "updated_at": datetime.now(timezone.utc).isoformat(),
+                                        },
+                                    )
+                                    break
+                        else:
+                            rollback_ok = False
+                            break
+
                 if not rollback_ok:
                     break
                 retry_inputs = {
@@ -633,6 +802,7 @@ async def execute_plan(
                 "taint_flagged": taint_flagged,
                 "duration_ms": duration_ms,
                 "output_summary": result.get("summary", result.get("message", ""))[:500],
+                "output_data": result,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             })
 

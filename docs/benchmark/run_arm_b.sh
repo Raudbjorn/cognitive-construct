@@ -13,9 +13,12 @@ O="$B/results/armB"
 export HOME="$B/home"
 export COGNITIVE_CONSTRUCT_STATE_DIR="$B/state/cc"
 export INLAND_EMPIRE_STATE_DIR="$B/state/ie"
+export INLAND_EMPIRE_NO_DOTENV=1
+export LIBSQL_URL="file:$INLAND_EMPIRE_STATE_DIR/memory-tool.db"
 export VOLITION_DIR="$B/state/volition"
 export HTTPS_PROXY=http://127.0.0.1:9
 export HF_HUB_OFFLINE=1
+unset LIBSQL_AUTH_TOKEN MEM0_API_KEY POSTGRES_URL
 while IFS= read -r var; do unset "$var" || true; done < <(
   env | grep -oE '^[A-Za-z0-9_]*(API_KEY|_KEY|_TOKEN|_SECRET)[A-Za-z0-9_]*=' | sed 's/=$//' || true
 )

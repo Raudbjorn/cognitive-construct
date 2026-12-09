@@ -230,8 +230,9 @@ class BackendConfig:
 
 def _load_env_local() -> None:
     """Load environment variables from inland-empire/.env.local and repo root .env.local."""
+    if os.environ.get("INLAND_EMPIRE_NO_DOTENV", "").strip().lower() in ("1", "true", "yes"):
+        return
     for env_file in (_SKILL_ROOT / ".env.local", _REPO_ROOT / ".env.local"):
-        if env_file.exists():
             try:
                 for raw_line in env_file.read_text(encoding="utf-8").splitlines():
                     line = raw_line.strip()
@@ -450,7 +451,7 @@ class GraphBackend:
             failed = 0
 
             for _ in range(50):  # Safety cap
-                result = await self._client.search_nodes(query, limit=batch_limit)
+                result = await self._client.search_nodes(query, limit=batch_limit, strict=True)
                 if result.is_err():
                     return Err(MemoryError(result.error.message, result.error.code, "graph"))
 

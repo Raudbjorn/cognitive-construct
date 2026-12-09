@@ -17,9 +17,12 @@ mkdir -p "$B/state" "$B/results/armA" "$B/results/armB" "$B/armA" "$B/fixtures"
 export HOME="$B/home"
 export COGNITIVE_CONSTRUCT_STATE_DIR="$B/state/cc"
 export INLAND_EMPIRE_STATE_DIR="$B/state/ie-seed"
+export INLAND_EMPIRE_NO_DOTENV=1
+export LIBSQL_URL="file:$INLAND_EMPIRE_STATE_DIR/memory-tool.db"
 export VOLITION_DIR="$B/state/volition"
 export HTTPS_PROXY=http://127.0.0.1:9
 export HF_HUB_OFFLINE=1
+unset LIBSQL_AUTH_TOKEN MEM0_API_KEY POSTGRES_URL
 mkdir -p "$HOME" "$B/state/cc" "$B/state/volition" "$B/state/ie-seed"
 
 while IFS= read -r var; do unset "$var" || true; done < <(
@@ -50,6 +53,7 @@ copy_repo() {
   # report would hand it the previous verdict. The published run predates
   # both files, so it was clean; this strip keeps a re-run clean too.
   rm -rf "$dest/docs/benchmark" "$dest/docs/standalone-pivot-benchmark.md"
+  mkdir -p "$dest/bench-fixtures"
   cp "$B"/fixtures/*.json "$dest/bench-fixtures/"
   # Disable the repo's own runnable local core for the host arm. The library
   # modules underneath stay importable — that is what the run measures.

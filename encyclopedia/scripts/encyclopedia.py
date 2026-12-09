@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import sys
+import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
@@ -1209,9 +1210,18 @@ async def execute_search(
 
             def _dedup_key(r: SearchResult) -> str:
                 if r.url:
-                    return r.url.rstrip("/").lower()
+                    raw = r.url.rstrip("/")
+                    if "://" in raw:
+                        parsed = urllib.parse.urlsplit(raw)
+                        return urllib.parse.urlunsplit((
+                            parsed.scheme.lower(),
+                            parsed.netloc.lower(),
+                            parsed.path,
+                            parsed.query,
+                            "",
+                        ))
+                    return raw
                 return f"{r.source}:{r.title.strip().lower()}"
-
             engine = RRFEngine(RRFConfig(k=60, normalize_scores=True, max_results=limit))
             fused = engine.fuse_sources(
                 source_results=per_source_results,
@@ -1413,10 +1423,11 @@ def index_local_directory(path: Path, *, force: bool = False) -> dict[str, Any]:
 
     indexed = 0
     skipped = 0
+    seen_paths: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(path):
         dirnames[:] = [d for d in dirnames if d not in skip_dirs]
         for filename in filenames:
-            file_path = Path(dirpath) / filename
+            file_path = (Path(dirpath) / filename).resolve()
             if file_path.suffix not in extensions:
                 continue
             try:
@@ -1446,9 +1457,11 @@ def index_local_directory(path: Path, *, force: bool = False) -> dict[str, Any]:
                 title = f"{file_path.name} ({', '.join(symbols[:20])})"
                 body = f"# symbols: {', '.join(symbols)}\n\n{content}"
 
+            abs_path = str(file_path)
+            seen_paths.add(abs_path)
             store.upsert_local_document(
                 root=root,
-                path=str(file_path),
+                path=abs_path,
                 kind=file_path.suffix.lstrip("."),
                 title=title,
                 content=body,
@@ -1456,11 +1469,14 @@ def index_local_directory(path: Path, *, force: bool = False) -> dict[str, Any]:
             )
             indexed += 1
 
+    pruned = 0 if force else store.prune_local_documents(root, seen_paths)
+
     return {
         "status": "success",
         "root": root,
         "indexed": indexed,
         "skipped": skipped,
+        "pruned": pruned,
         "documents": len(store.list_local_roots()),
     }
 

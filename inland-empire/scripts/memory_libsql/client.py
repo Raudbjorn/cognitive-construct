@@ -38,7 +38,7 @@ def get_database_config(
     return DatabaseConfig(url=resolved_url, auth_token=resolved_token)
 
 
-def _sanitize_fts_query(query: str) -> str:
+def _sanitize_fts_query(query: str, *, operator: str = "OR") -> str:
     """Turn free text into a safe FTS5 MATCH expression.
 
     Each token is quoted so punctuation and FTS operators in the query cannot
@@ -46,10 +46,11 @@ def _sanitize_fts_query(query: str) -> str:
     """
     import re
 
-    tokens = re.findall(r"[A-Za-z0-9_]+", query or "")
+    tokens = re.findall(r"\w+", query or "", flags=re.UNICODE)
     if not tokens:
         return ""
-    return " OR ".join(f'"{tok}"' for tok in tokens)
+    joiner = f" {operator} "
+    return joiner.join(f'"{tok}"' for tok in tokens)
 
 
 def _validate_entity(entity: Entity) -> Result[None, MemoryError]:
@@ -450,8 +451,16 @@ class MemoryClient:
         self,
         query: str,
         limit: int = DEFAULT_LIMIT,
+        *,
+        strict: bool = False,
     ) -> Result[list[Entity], MemoryError]:
-        """Search entities by name, type, or observations."""
+        """Search entities by name, type, or observations.
+
+        When ``strict=True`` (used by destructive operations such as ``forget``),
+        all query tokens must match (FTS5 ``AND`` + exact normalized ``LIKE``)
+        instead of broad ``OR`` expansion so unrelated memories sharing a single
+        word are never deleted.
+        """
         conn_check = self._check_connection()
         if conn_check.is_err():
             return conn_check  # type: ignore
@@ -460,24 +469,29 @@ class MemoryClient:
             safe_limit = _clamp_limit(limit)
             normalized_query = f"%{query.replace(' ', '%').replace('_', '%').replace('-', '%')}%"
 
-            # FTS5 full-text matches, ranked by bm25, unioned with the
-            # name/type prefix matches. Falls back to LIKE matching when the
-            # index is unavailable or the query has no usable tokens.
+            # FTS5 full-text matches, aggregated per entity BEFORE LIMIT so one
+            # entity with multiple matching observations cannot consume multiple
+            # slots and starve other matching entities.
             fts_rows: list[tuple] = []
-            fts_tokens = _sanitize_fts_query(query)
+            fts_tokens = _sanitize_fts_query(query, operator="AND" if strict else "OR")
             if fts_tokens:
                 try:
                     fts_rows = self._conn.execute(
                         """
-                        SELECT DISTINCT
-                            e.name,
-                            e.entity_type,
-                            bm25(observations_fts) AS bm25_score
-                        FROM observations_fts
-                        JOIN observations o ON o.id = observations_fts.rowid
-                        JOIN entities e ON e.name = o.entity_name
-                        WHERE observations_fts MATCH ?
-                        ORDER BY bm25_score ASC
+                        WITH matched AS MATERIALIZED (
+                            SELECT
+                                e.name AS name,
+                                e.entity_type AS entity_type,
+                                bm25(observations_fts) AS bm25_score
+                            FROM observations_fts
+                            JOIN observations o ON o.id = observations_fts.rowid
+                            JOIN entities e ON e.name = o.entity_name
+                            WHERE observations_fts MATCH ?
+                        )
+                        SELECT name, entity_type, MIN(bm25_score) AS best_score
+                        FROM matched
+                        GROUP BY name, entity_type
+                        ORDER BY best_score ASC
                         LIMIT ?
                         """,
                         (fts_tokens, safe_limit),
@@ -507,10 +521,9 @@ class MemoryClient:
             ).fetchall()
 
             if fts_rows:
-                # FTS matches first (best match), then the LIKE matches.
+                # FTS matches first (best match), then the LIKE matches, capped to safe_limit.
                 seen = {r[0] for r in fts_rows}
-                rows = list(fts_rows) + [r for r in rows if r[0] not in seen]
-
+                rows = (list(fts_rows) + [r for r in rows if r[0] not in seen])[:safe_limit]
             entities: list[Entity] = []
             for row in rows:
                 observations = self._conn.execute(
@@ -627,12 +640,16 @@ class MemoryClient:
         self,
         query: str,
         limit: int | None = None,
+        *,
+        strict: bool = False,
     ) -> Result[KnowledgeGraph, MemoryError]:
         """Search for entities and their relations."""
         if not query or not query.strip():
             return Err(MemoryError("Query cannot be empty", code="INVALID_QUERY"))
 
-        entities_result = await self.search_entities(query, limit or DEFAULT_LIMIT)
+        entities_result = await self.search_entities(
+            query, limit or DEFAULT_LIMIT, strict=strict
+        )
         if entities_result.is_err():
             return entities_result  # type: ignore
 

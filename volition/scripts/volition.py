@@ -428,12 +428,19 @@ def _extract_symbol_from_action(action: str, project: str = ".") -> str | None:
         re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*)\b"),
         re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b"),
         re.compile(r"\b([A-Z][A-Za-z0-9]*)\b"),
+        re.compile(r"\b([a-z][a-z0-9]{2,})\b"),
     )
+    stopwords = frozenset({
+        "the", "and", "for", "with", "from", "into", "that", "this", "add",
+        "fix", "edit", "update", "refactor", "change", "modify", "docstring",
+        "function", "method", "class", "file", "code", "replace", "remove",
+        "delete", "rename", "make", "use", "using", "not", "all", "new",
+    })
     seen: set[str] = set()
-    for pattern in patterns:
+    for idx, pattern in enumerate(patterns):
         for match in pattern.finditer(action):
             candidate = match.group(1)
-            if candidate in seen:
+            if candidate in seen or (idx == 4 and candidate in stopwords):
                 continue
             seen.add(candidate)
             if _locate_symbol_in_project(candidate, project) is not None:
@@ -499,13 +506,27 @@ def _docstring_new_lines(
     span = _docstring_span(lines, location)
     if span is None:
         first = node.body[0]
-        body_idx = first.lineno - 1
-        indent = " " * first.col_offset
+        # If the first body statement is a single-line inline suite (e.g. `def f(): return 1`),
+        # bail out rather than splitting the `def` header line.
+        if first.lineno == node.lineno:
+            return None
+        decorators = getattr(first, "decorator_list", None) or []
+        anchor = decorators[0] if decorators else first
+        body_idx = anchor.lineno - 1
+        indent = " " * (len(lines[body_idx]) - len(lines[body_idx].lstrip()))
         return lines[:body_idx] + [f"{indent}{quote}{text}{quote}"] + lines[body_idx:]
     start, end = span
+    first = node.body[0]
+    if start == node.lineno - 1:
+        # Inline single-line docstring (`def foo(): """Old."""`): preserve the
+        # surrounding header and any trailing statements on the same line.
+        if start != end or first.end_col_offset is None:
+            return None
+        line = lines[start]
+        updated = f"{line[:first.col_offset]}{quote}{text}{quote}{line[first.end_col_offset:]}"
+        return lines[:start] + [updated] + lines[start + 1 :]
     indent = " " * (len(lines[start]) - len(lines[start].lstrip()))
     return lines[:start] + [f"{indent}{quote}{text}{quote}"] + lines[end + 1 :]
-
 
 def _docstring_diff(
     lines: list[str],

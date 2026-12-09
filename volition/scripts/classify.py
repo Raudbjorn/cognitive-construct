@@ -288,7 +288,22 @@ def classify_intent(
                     from skill_miner import mine_skill_prototypes
                 mined = mine_skill_prototypes()
                 existing_names = {p.handler for p in prototypes}
-                extras = tuple(p for p in mined if p.handler not in existing_names)
+                try:
+                    try:
+                        from .handlers import get_handler
+                    except ImportError:
+                        from handlers import get_handler
+                    extras = tuple(
+                        p
+                        for p in mined
+                        if p.handler not in existing_names
+                        and (
+                            (cfg := get_handler(p.handler)) is not None
+                            and cfg.dispatch_fn is not None
+                        )
+                    )
+                except Exception:
+                    extras = ()
                 if extras:
                     prototypes = prototypes + extras
             except Exception:

@@ -25,7 +25,7 @@ try:
 except ImportError:
     from handlers import get_handler
 
-_NETWORK_HANDLERS = frozenset({"web_search", "security"})
+_NETWORK_HANDLERS = frozenset({"llm_call", "web_search", "security"})
 
 
 @dataclass
@@ -97,7 +97,10 @@ def check_step_against_commitments(
     handler_cfg = get_handler(step_handler)
     is_network = (
         step_handler in _NETWORK_HANDLERS
-        or (handler_cfg is not None and handler_cfg.sensitivity_sink == "public_network")
+        or (
+            handler_cfg is not None
+            and handler_cfg.sensitivity_sink in ("public_network", "external_llm")
+        )
     )
 
     for cmt in commitments:

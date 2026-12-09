@@ -10,7 +10,7 @@ Four cognitive skills that extend Claude with knowledge retrieval, persistent su
 | Skill | Version | Description |
 |-------|---------|-------------|
 | [**Encyclopedia**](encyclopedia/) | v3.0 | Multi-source knowledge retrieval with QueryPipeline, RRF fusion, persistent circuit breakers, semantic cache, and source profiling |
-| [**Inland Empire**](inland-empire/) | v2.2 | Unified subconscious memory (LibSQL/SQLite graph with relations, Mem0 cloud, JSONL session) with local semantic `surface` and optional Mercury voice |
+| [**Inland Empire**](inland-empire/) | v2.2 | Unified subconscious memory (LibSQL/SQLite graph with relations, Mem0 cloud, JSONL session) with local semantic `surface` and optional voice synthesis |
 | [**Rhetoric**](rhetoric/) | v5.0 | Toulmin argumentation engine with 4 deterministic symbolic validation passes, audience-calibrated delivery strategies, JSON CLI output, and multi-provider LLM support |
 | [**Volition**](volition/) | v6.0 | Executive agency pipeline with confidence-gated intent classification, DAG planning, 4-pass pre-flight validation, AST symbol location, LLM consultation, and rate-limited Shodan queries |
 
@@ -71,8 +71,8 @@ Each skill supports its own `.env.local` file (with fallback to repo root `.env.
 | Skill | Required | Optional |
 |-------|----------|----------|
 | **Encyclopedia** | Exa or Perplexity (for `search`/`lookup`) | Context7, Kagi, SearXNG, local corpus (offline) |
-| **Inland Empire** | (none — local SQLite + JSONL out of the box) | Mem0, LibSQL remote, Inception (Voice) |
-| **Rhetoric** | (none for `validate`/`demo`; 1 LLM key for `plan`) | Inception/Mercury (preferred bridge), OpenAI, OpenRouter, DeepSeek, Ollama |
+| **Inland Empire** | (none — local SQLite + JSONL out of the box) | Mem0, LibSQL remote, OpenAI / Ollama (Voice) |
+| **Rhetoric** | (none for `validate`/`demo`; 1 LLM key for `plan`) | OpenAI, OpenRouter, DeepSeek, Ollama, Inception/Mercury |
 | **Volition** | 1+ LLM key (for `act`/`query llm`) | Shodan (`--confirm` required) |
 
 ## Documentation

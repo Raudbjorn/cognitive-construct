@@ -279,12 +279,15 @@ def compute_effect_id(
     plan_id: str,
     step: PlanStep,
     inputs: dict[str, Any] | None = None,
+    *,
+    dep_effect_ids: dict[str, str] | None = None,
 ) -> str:
     """Compute a deterministic effect identity for idempotent step tracking.
 
     Includes canonicalized step inputs (excluding volatile recovery metadata)
-    so reusing a plan with changed target inputs never falsely replays an
-    earlier execution.
+    and, for downstream steps, the effect identities of upstream dependencies
+    so changing an upstream producer invalidates persisted consumer replays
+    without being perturbed by replay metadata.
     """
     effective_inputs = step.inputs if inputs is None else inputs
     clean_inputs = {
@@ -293,9 +296,13 @@ def compute_effect_id(
         if k not in ("recovery_diagnosis", "preserved_facts")
     }
     inputs_json = json.dumps(clean_inputs, sort_keys=True, default=str) if clean_inputs else ""
-    raw = f"{plan_id}:{step.step_id}:{step.handler}:{step.action}:{inputs_json}"
+    deps_json = json.dumps(dep_effect_ids, sort_keys=True) if dep_effect_ids else ""
+    raw = (
+        f"{plan_id}:{step.step_id}:{step.handler}:{step.action}:{inputs_json}:{deps_json}"
+        if deps_json
+        else f"{plan_id}:{step.step_id}:{step.handler}:{step.action}:{inputs_json}"
+    )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
-
 def _hash_file(path_str: str | None) -> str | None:
     """Compute SHA-256 hash of a target file for optimistic concurrency."""
     if not path_str:
@@ -543,8 +550,25 @@ async def execute_plan(
         try:
             from shared.state_store import StateStore
             state_store = StateStore(db_path) if db_path is not None else StateStore.get_instance()
-        except Exception:
-            state_store = None
+        except Exception as exc:
+            first_step = plan.steps[0] if plan.steps else None
+            err_outcome = ActionOutcome(
+                plan_id=plan.plan_id,
+                step_id=first_step.step_id if first_step is not None else "plan",
+                handler=first_step.handler if first_step is not None else "plan",
+                status="error",
+                duration_ms=0,
+                output_summary=f"Execution ledger unavailable: {exc}",
+                data={
+                    "status": "error",
+                    "code": "LEDGER_UNAVAILABLE",
+                    "message": str(exc),
+                },
+            )
+            _audit_plan(plan, status="started")
+            _audit_outcome(err_outcome)
+            _audit_plan(plan, status="failed")
+            return [err_outcome]
 
     # Rule 7: Log before acting
     _audit_plan(plan, status="started")
@@ -573,13 +597,30 @@ async def execute_plan(
     step_outputs: dict[str, Any] = {}
     fact_ledger = FactLedger(plan.plan_id, state_store=state_store)
     recovery_ctrl = RecoveryController(max_budget=max(0, int(recovery_budget)))
+    step_effect_ids: dict[str, str] = {}
+    for s in ordered_steps:
+        dep_ids: dict[str, str] = {}
+        for dep in s.depends_on:
+            if dep in step_effect_ids:
+                dep_ids[dep] = step_effect_ids[dep]
+        for val in (s.inputs or {}).values():
+            if isinstance(val, str) and "." in val:
+                ref = val.split(".", 1)[0]
+                if ref in step_effect_ids:
+                    dep_ids[ref] = step_effect_ids[ref]
+        step_effect_ids[s.step_id] = compute_effect_id(
+            plan.plan_id,
+            s,
+            dep_effect_ids=dep_ids or None,
+        )
+
     latest_committed_post: dict[str, str] = {}
     if state_store is not None:
         for s in ordered_steps:
             tp = s.inputs.get("target_path") or s.inputs.get("file")
             if not tp:
                 continue
-            rec = state_store.get_step_execution(compute_effect_id(plan.plan_id, s))
+            rec = state_store.get_step_execution(step_effect_ids[s.step_id])
             if (
                 rec
                 and rec.get("committed")
@@ -590,7 +631,7 @@ async def execute_plan(
 
     for step in ordered_steps:
         resolved = resolve_inputs(step.inputs, step_outputs)
-        effect_id = compute_effect_id(plan.plan_id, step)
+        effect_id = step_effect_ids[step.step_id]
         step_tp = resolved.get("target_path") or resolved.get("file")
         expected_live_post = (
             latest_committed_post.get(str(Path(str(step_tp)).resolve()))
@@ -676,7 +717,7 @@ async def execute_plan(
                         "recovery_diagnosis": decision.diagnosis,
                         "preserved_facts": fact_ledger.facts_for_summary(),
                     }
-                    anc_eff_id = compute_effect_id(plan.plan_id, anc_step)
+                    anc_eff_id = step_effect_ids[anc_step.step_id]
                     anc_res, _, anc_ok, _, anc_pre, anc_post, anc_ms = await _run_single_step(
                         plan,
                         anc_step,
@@ -736,7 +777,7 @@ async def execute_plan(
                             rollback_ok = False
                             break
                         cand_resolved = resolve_inputs(cand.inputs, step_outputs)
-                        cand_eff_id = compute_effect_id(plan.plan_id, cand)
+                        cand_eff_id = step_effect_ids[cand.step_id]
                         cand_res, _, cand_ok, _, cand_pre, cand_post, cand_ms = await _run_single_step(
                             plan,
                             cand,

@@ -372,7 +372,7 @@ def _locate_symbol_in_project(symbol: str, project: str) -> dict[str, Any] | Non
             continue
         try:
             tree = ast.parse(py_file.read_text(encoding="utf-8", errors="ignore"))
-        except SyntaxError:
+        except (SyntaxError, OSError):
             continue
         for node in ast.walk(tree):
             if target_class:

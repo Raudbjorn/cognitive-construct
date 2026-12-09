@@ -102,6 +102,13 @@ class TestAstDocstringAndSymbolExtraction:
         (tmp_path / "app.py").write_text("def main():\n    return 0\n", encoding="utf-8")
         assert _volition._extract_symbol_from_action("refactor main", str(tmp_path)) == "main"
 
+    def test_locate_symbol_skips_dangling_python_symlink(self, tmp_path: Path) -> None:
+        (tmp_path / "00_broken.py").symlink_to(tmp_path / "does_not_exist.py")
+        (tmp_path / "zz_app.py").write_text("def target_fn():\n    return 1\n", encoding="utf-8")
+        loc = _volition._locate_symbol_in_project("target_fn", str(tmp_path))
+        assert loc is not None
+        assert loc["file"] == "zz_app.py"
+
     def test_insert_docstring_before_decorated_first_class_member(self) -> None:
         src = (
             "class Service:\n"
@@ -332,6 +339,81 @@ class TestExecutorAndRecoveryHardening:
         assert conflicted[0].status == "error"
         assert conflicted[0].data.get("code") == "STALE_STATE_CONFLICT"
 
+
+    @pytest.mark.asyncio
+    async def test_unopenable_ledger_aborts_before_dispatch(self, tmp_path: Path) -> None:
+        _handlers.clear_registry()
+        _handlers.register_defaults()
+        called = 0
+
+        async def _dispatch(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
+            nonlocal called
+            called += 1
+            return {"status": "success"}
+
+        _handlers.get_handler("code_edit").dispatch_fn = _dispatch
+        bad_db_dir = tmp_path / "is_a_directory"
+        bad_db_dir.mkdir()
+        plan = _make_plan(
+            _planner.PlanStep(step_id="s1", handler="code_edit", action="edit x"),
+            plan_id="bad-ledger",
+        )
+        outcomes = await _executor.execute_plan(plan, persist_effects=True, db_path=bad_db_dir)
+        assert called == 0
+        assert outcomes[0].status == "error"
+        assert outcomes[0].data.get("code") == "LEDGER_UNAVAILABLE"
+
+    @pytest.mark.asyncio
+    async def test_changed_producer_inputs_invalidate_persisted_consumer(self, tmp_path: Path) -> None:
+        _handlers.clear_registry()
+        _handlers.register_defaults()
+        calls = {"s1": 0, "s2": 0}
+
+        async def _llm(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
+            if action == "produce":
+                calls["s1"] += 1
+                return {"status": "success", "val": inputs["seed"]}
+            calls["s2"] += 1
+            return {"status": "success", "consumed": f"consumed {inputs['up']['val']}"}
+
+        _handlers.get_handler("llm_call").dispatch_fn = _llm
+        db = tmp_path / "state.db"
+        plan_v1 = _make_plan(
+            _planner.PlanStep(step_id="s1", handler="llm_call", action="produce", inputs={"seed": "one"}),
+            _planner.PlanStep(
+                step_id="s2",
+                handler="llm_call",
+                action="consume",
+                inputs={"up": "s1.output"},
+                depends_on=["s1"],
+            ),
+            plan_id="merkle-chain",
+        )
+        out1 = await _executor.execute_plan(plan_v1, persist_effects=True, db_path=db)
+        assert out1[1].data.get("consumed") == "consumed one"
+        assert calls == {"s1": 1, "s2": 1}
+
+        # Re-running identical plan replays BOTH steps with 0 handler calls
+        out_replay = await _executor.execute_plan(plan_v1, persist_effects=True, db_path=db)
+        assert all(o.data.get("idempotent_replay") is True for o in out_replay)
+        assert calls == {"s1": 1, "s2": 1}
+
+        # Changing producer input invalidates consumer too (must NOT replay "consumed one")
+        plan_v2 = _make_plan(
+            _planner.PlanStep(step_id="s1", handler="llm_call", action="produce", inputs={"seed": "two"}),
+            _planner.PlanStep(
+                step_id="s2",
+                handler="llm_call",
+                action="consume",
+                inputs={"up": "s1.output"},
+                depends_on=["s1"],
+            ),
+            plan_id="merkle-chain",
+        )
+        out2 = await _executor.execute_plan(plan_v2, persist_effects=True, db_path=db)
+        assert calls == {"s1": 2, "s2": 2}
+        assert out2[1].data.get("idempotent_replay") is not True
+        assert out2[1].data.get("consumed") == "consumed two"
     @pytest.mark.asyncio
     async def test_dependency_rollback_skips_irreversible_ancestor(self, tmp_path: Path) -> None:
         _handlers.clear_registry()

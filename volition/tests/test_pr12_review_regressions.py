@@ -174,8 +174,8 @@ class TestAstDocstringAndSymbolExtraction:
             diff = _volition._docstring_diff(lines, loc, "First line.\nSecond line.", "bar.py")
             assert diff is not None
             added = [ln for ln in diff.splitlines() if ln.startswith("+") and not ln.startswith("+++")]
-            assert any("First line." in ln for ln in added)
-            assert any("Second line." in ln for ln in added)
+            assert any(ln == '+    """First line.' for ln in added), added
+            assert any(ln == '+    Second line."""' for ln in added), added
             tree = ast.parse("\n".join(new_lines))
             assert ast.get_docstring(tree.body[0]) == "First line.\nSecond line."
 
@@ -353,6 +353,48 @@ class TestExecutorAndRecoveryHardening:
         assert called == 1
         assert outcomes[0].status == "success"
         assert StateStore(db).get_step_execution(eff)["committed"] is True
+
+    def test_simultaneous_barrier_claim_grants_exactly_one_worker(
+        self, tmp_path: Path
+    ) -> None:
+        import threading
+        from shared.state_store import StateStore
+
+        db = tmp_path / "barrier.db"
+        # Initialize schema before launching contenders
+        StateStore(db)
+        n_workers = 6
+        barrier = threading.Barrier(n_workers)
+        outcomes: list[tuple[bool, dict[str, Any] | None]] = []
+        lock = threading.Lock()
+
+        def _contender(idx: int) -> None:
+            store = StateStore(db)
+            record = {
+                "effect_id": "barrier-eff-1",
+                "plan_id": "barrier-plan",
+                "step_id": "s1",
+                "handler": "security",
+                "action": f"scan-{idx}",
+                "pre_state_hash": None,
+                "updated_at": "2026-12-09T00:00:00Z",
+            }
+            barrier.wait(timeout=5.0)
+            res = store.claim_step_execution(record, allow_claim=True, block_pending=True)
+            with lock:
+                outcomes.append(res)
+
+        threads = [threading.Thread(target=_contender, args=(i,)) for i in range(n_workers)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10.0)
+
+        winners = [o for o in outcomes if o[0] is True]
+        losers = [o for o in outcomes if o[0] is False]
+        assert len(winners) == 1
+        assert len(losers) == n_workers - 1
+        assert all(existing is not None and existing["status"] == "pending" for _, existing in losers)
 
     @pytest.mark.asyncio
     async def test_idempotent_replay_restores_output_and_checks_live_post_state(

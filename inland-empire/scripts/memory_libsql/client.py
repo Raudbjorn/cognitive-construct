@@ -636,6 +636,63 @@ class MemoryClient:
             )
         )
 
+    async def get_graph_snapshot(
+        self,
+        limit: int = 500,
+    ) -> Result[KnowledgeGraph, MemoryError]:
+        """Return up to 500 recent entities, their batched observations, and relations."""
+        conn_check = self._check_connection()
+        if conn_check.is_err():
+            return conn_check  # type: ignore
+
+        try:
+            safe_limit = min(max(1, limit), 500)
+            ent_rows = self._conn.execute(
+                "SELECT name, entity_type FROM entities ORDER BY created_at DESC LIMIT ?",
+                (safe_limit,),
+            ).fetchall()
+            if not ent_rows:
+                return Ok(KnowledgeGraph())
+
+            entity_names = [row[0] for row in ent_rows]
+            placeholders = ",".join("?" * len(entity_names))
+            obs_rows = self._conn.execute(
+                f"""
+                SELECT entity_name, content
+                FROM observations
+                WHERE entity_name IN ({placeholders})
+                ORDER BY id ASC
+                """,
+                tuple(entity_names),
+            ).fetchall()
+
+            obs_by_entity: dict[str, list[str]] = {name: [] for name in entity_names}
+            for ent_name, content in obs_rows:
+                if ent_name in obs_by_entity:
+                    obs_by_entity[ent_name].append(content)
+
+            entities = [
+                Entity(
+                    name=name,
+                    entity_type=entity_type,
+                    observations=obs_by_entity.get(name, []),
+                )
+                for name, entity_type in ent_rows
+            ]
+
+            relations_result = await self.get_relations_for_entities(entities)
+            if relations_result.is_err():
+                return relations_result  # type: ignore
+
+            return Ok(
+                KnowledgeGraph(
+                    entities=entities,
+                    relations=relations_result.value,
+                )
+            )
+        except Exception as e:
+            return Err(MemoryError(f"Failed to read graph snapshot: {e}", code="QUERY_ERROR"))
+
     async def search_nodes(
         self,
         query: str,

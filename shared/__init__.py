@@ -71,6 +71,14 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "summarize_for_context": ("shared.embeddings", "summarize_for_context"),
     "encode": ("shared.embeddings", "encode"),
     "ScoredItem": ("shared.embeddings", "ScoredItem"),
+    # Associative Field Engine
+    "compute_associative_field": ("shared.associative", "compute_associative_field"),
+    "render_impression": ("shared.associative", "render_impression"),
+    "AssociativeNode": ("shared.associative", "AssociativeNode"),
+    "AssociativeEdge": ("shared.associative", "AssociativeEdge"),
+    "BridgePath": ("shared.associative", "BridgePath"),
+    "AssociativeCluster": ("shared.associative", "AssociativeCluster"),
+    "AssociativeFieldResult": ("shared.associative", "AssociativeFieldResult"),
     # Config Check
     "check_skill_config": ("shared.config_check", "check_skill_config"),
     "require_skill_config": ("shared.config_check", "require_skill_config"),

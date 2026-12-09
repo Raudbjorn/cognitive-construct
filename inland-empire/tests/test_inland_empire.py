@@ -7,7 +7,7 @@ import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -54,7 +54,6 @@ def empire(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("LIBSQL_URL", raising=False)
     monkeypatch.delenv("LIBSQL_AUTH_TOKEN", raising=False)
     monkeypatch.delenv("MEM0_API_KEY", raising=False)
-    monkeypatch.delenv("INCEPTION_API_KEY", raising=False)
     monkeypatch.setenv("COGNITIVE_CONSTRUCT_STATE_DIR", str(tmp_path / "cc_state"))
 
     inst = ie.InlandEmpire()
@@ -73,7 +72,9 @@ class TestInlandEmpireEndToEnd:
         assert res["result"]["backends"]["graph"]["status"] == "available"
         assert res["result"]["backends"]["session"]["status"] == "available"
         assert res["result"]["backends"]["semantic"]["status"] == "disabled"
-        assert res["result"]["backends"]["voice"]["status"] == "disabled"
+        assert "voice" not in res["result"]["backends"]
+        assert res["result"]["backends"]["associative_field"]["status"] == "available"
+        assert res["result"]["backends"]["associative_field"]["engine"] == "ppr+dpp+fiedler_forman"
 
     @pytest.mark.asyncio
     async def test_remember_and_consult_all_types(
@@ -121,24 +122,79 @@ class TestInlandEmpireEndToEnd:
         assert res["error"]["code"] == "EMPTY_INPUT"
 
     @pytest.mark.asyncio
-    async def test_surface_ranks_and_supports_voice_mock(
+    async def test_surface_returns_associative_field_without_voice(
         self, empire: ie.InlandEmpire
     ) -> None:
-        await empire.remember("Payment webhook timeouts happen when retry backoff is missing")
-        await empire.remember("User prefers explicit typed errors over bare exceptions")
+        await empire.remember(
+            "Checkout webhook timeout spikes under gateway load",
+            memory_type=ie.MemoryType.FACT,
+        )
+        await empire.remember(
+            "Webhook retries trigger duplicate settlement requests on timeout",
+            memory_type=ie.MemoryType.FACT,
+        )
+        anchor_name = "fact_" + ie.content_hash(
+            "Webhook retries trigger duplicate settlement requests on timeout"
+        )
+        await empire.remember(
+            "Settlement debit handler lacks idempotency key TTL longer than replay window",
+            memory_type=ie.MemoryType.FACT,
+            relates_to=anchor_name,
+        )
+        for i in range(6):
+            await empire.remember(
+                f"Background telemetry note {i}: cluster storage health nominal",
+                memory_type=ie.MemoryType.FACT,
+            )
 
-        with patch.object(
-            empire.voice, "generate", new_callable=AsyncMock, return_value="Silent boundaries bleed first."
-        ):
-            res = await empire.surface("refactoring payment webhook retries", voice_enabled=True)
-
+        res = await empire.surface("checkout webhook timeout errors", include_impression=True)
         assert res["status"] == "ok"
-        assocs = res["result"]["associations"]
-        assert len(assocs) >= 1
-        assert "payment webhook" in assocs[0]["summary"].lower()
-        assert assocs[0]["relevance"] in ("high", "medium", "low")
-        assert res["result"]["voice"] == "Silent boundaries bleed first."
+        assert "voice" not in res["result"]
+        assert "field" in res["result"]
+        field = res["result"]["field"]
+        assert field["engine"] == "ppr+dpp+fiedler_forman"
+        assert field["cold_start_mode"] is False
+        assert len(field["bridge_paths"]) >= 1
+        assert any("idempotency" in bp["target_summary"].lower() for bp in field["bridge_paths"])
+        assert isinstance(field["impression"], str) and len(field["impression"]) > 0
 
+        res_no_imp = await empire.surface(
+            "checkout webhook timeout errors", include_impression=False
+        )
+        assert res_no_imp["status"] == "ok"
+        assert res_no_imp["result"]["field"]["impression"] is None
+
+    @pytest.mark.asyncio
+    async def test_graph_snapshot_returns_entities_and_relations(
+        self, tmp_path: Path
+    ) -> None:
+        from memory_libsql.client import MemoryClient
+        from memory_libsql.types import Entity, Relation
+
+        client = MemoryClient(url=f"file:{tmp_path / 'snapshot.db'}")
+        assert (await client.initialize()).is_ok()
+        entities = [
+            Entity(name=f"ent_{i:03d}", entity_type="fact", observations=[f"obs {i}"])
+            for i in range(65)
+        ]
+        assert (await client.create_entities(entities)).is_ok()
+        assert (
+            await client.create_relations(
+                [
+                    Relation(source="ent_000", target="ent_064", relation_type="associated_with"),
+                    Relation(source="ent_010", target="ent_020", relation_type="relates_to"),
+                ]
+            )
+        ).is_ok()
+
+        snap = await client.get_graph_snapshot(limit=500)
+        await client.close()
+        assert snap.is_ok()
+        assert len(snap.value.entities) == 65
+        assert len(snap.value.relations) == 2
+        rel_pairs = {(r.source, r.target, r.relation_type) for r in snap.value.relations}
+        assert ("ent_000", "ent_064", "associated_with") in rel_pairs
+        assert ("ent_010", "ent_020", "relates_to") in rel_pairs
     @pytest.mark.asyncio
     async def test_forget_dry_run_and_before_filter(
         self, empire: ie.InlandEmpire, tmp_path: Path

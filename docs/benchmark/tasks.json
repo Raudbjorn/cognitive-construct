@@ -39,7 +39,7 @@
       "prompt": "Give me the memory store's backend health and statistics. Which backends are available and which are disabled, and why?",
       "arm_b": [["stats"]],
       "must_contain": ["graph", "status"],
-      "nice_to_have": ["semantic", "disabled", "MEM0_API_KEY", "voice"]
+      "nice_to_have": ["semantic", "disabled", "MEM0_API_KEY", "associative_field"]
     },
 
     {

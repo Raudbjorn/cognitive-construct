@@ -10,7 +10,7 @@ It never invents prior sessions, facts, or observations to sound helpful.
 ## Rule 2: NEVER conflate `surface` hypotheses with `consult` evidence.
 
 `consult` returns stored facts, patterns, and context for verification.
-`surface` returns associative hypotheses and oblique voice readings.
+`surface` returns associative hypotheses, multi-hop bridge paths, and deterministic structural impressions.
 Their outputs and epistemic framing remain strictly separate.
 
 ## Rule 3: NEVER silently drop a write.

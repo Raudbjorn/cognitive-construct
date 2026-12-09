@@ -519,8 +519,8 @@ def _docstring_new_lines(
     first = node.body[0]
     if first.end_col_offset is None:
         return None
-    head = lines[start][: first.col_offset]
-    tail = lines[end][first.end_col_offset :]
+    head = lines[start].encode("utf-8")[: first.col_offset].decode("utf-8")
+    tail = lines[end].encode("utf-8")[first.end_col_offset :].decode("utf-8")
     updated = f"{head}{quote}{text}{quote}{tail}"
     return lines[:start] + [updated] + lines[end + 1 :]
 

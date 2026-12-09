@@ -150,6 +150,18 @@ class TestAstDocstringAndSymbolExtraction:
         assert ns["foo"].__doc__ == "New doc."
         assert ns["foo"]() == 42
 
+    def test_replace_non_ascii_body_docstring_preserves_trailing_statement(self) -> None:
+        src = 'def foo():\n    """Документация"""; return 42\n'
+        lines = src.splitlines()
+        loc = {"start_line": 1, "end_line": 2}
+        updated = _volition._docstring_new_lines(lines, loc, "New doc.")
+        assert updated is not None
+        code = "\n".join(updated)
+        ns: dict[str, Any] = {}
+        exec(compile(code, "<test>", "exec"), ns)
+        assert ns["foo"].__doc__ == "New doc."
+        assert ns["foo"]() == 42
+
 
 class TestExecutorAndRecoveryHardening:
     def test_compute_effect_id_incorporates_inputs(self) -> None:
@@ -220,6 +232,13 @@ class TestExecutorAndRecoveryHardening:
         assert called == 0
         assert outcomes[0].status == "error"
         assert outcomes[0].data.get("code") == "PENDING_IRREVERSIBLE_EFFECT"
+
+        # Repeated resume must STILL refuse because the pending ledger row was preserved
+        outcomes2 = await _executor.execute_plan(plan, persist_effects=True, db_path=db)
+        assert called == 0
+        assert outcomes2[0].status == "error"
+        assert outcomes2[0].data.get("code") == "PENDING_IRREVERSIBLE_EFFECT"
+        assert StateStore(db).get_step_execution(eff)["status"] == "pending"
 
     @pytest.mark.asyncio
     async def test_idempotent_replay_restores_output_and_checks_live_post_state(

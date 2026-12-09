@@ -856,7 +856,12 @@ async def execute_plan(
             is_success = result.get("status") == "success" and post_ok
             taint_flagged = bool(result.get("tainted") or result.get("code") == "STALE_STATE_CONFLICT")
 
-        if state_store is not None:
+        # Preserve existing ledger state when refusing before dispatch (pending irreversible
+        # effect or stale-state conflict) so repeated resumes cannot bypass the guard.
+        if state_store is not None and result.get("code") not in (
+            "PENDING_IRREVERSIBLE_EFFECT",
+            "STALE_STATE_CONFLICT",
+        ):
             state_store.record_step_execution({
                 "effect_id": effect_id,
                 "plan_id": plan.plan_id,

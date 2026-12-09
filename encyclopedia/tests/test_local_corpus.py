@@ -122,3 +122,45 @@ class TestLocalCorpusHardening:
         assert str((repo / "Foo.py").resolve()) in urls
         assert str((repo / "foo.py").resolve()) in urls
         StateStore.reset()
+
+    @pytest.mark.asyncio
+    async def test_repo_hint_scopes_local_corpus_to_matching_root(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from shared.state_store import StateStore
+
+        StateStore.reset()
+        monkeypatch.setenv("COGNITIVE_CONSTRUCT_STATE_DIR", str(tmp_path / "state"))
+        repo_a = tmp_path / "owner" / "alpha"
+        repo_b = tmp_path / "owner" / "beta"
+        repo_a.mkdir(parents=True)
+        repo_b.mkdir(parents=True)
+        (repo_a / "a.py").write_text("def a_fn():\n    return 'florp_unique_token'\n", encoding="utf-8")
+        (repo_b / "b.py").write_text("def b_fn():\n    return 'florp_unique_token'\n", encoding="utf-8")
+        _enc.index_local_directory(repo_a)
+        _enc.index_local_directory(repo_b)
+
+        res_a = await _enc.execute_search(
+            "repo:owner/alpha florp_unique_token",
+            sources=["local_corpus"],
+            limit=5,
+        )
+        urls_a = [r["url"] for r in res_a["results"]]
+        assert urls_a == [str((repo_a / "a.py").resolve())]
+
+        res_b = await _enc.execute_search(
+            "repo:owner/beta florp_unique_token",
+            sources=["local_corpus"],
+            limit=5,
+        )
+        urls_b = [r["url"] for r in res_b["results"]]
+        assert urls_b == [str((repo_b / "b.py").resolve())]
+
+        # Unindexed repository hint must NOT fall back to searching unrelated roots
+        res_missing = await _enc.execute_search(
+            "repo:owner/nonexistent florp_unique_token",
+            sources=["local_corpus"],
+            limit=5,
+        )
+        assert res_missing.get("results", []) == []
+        StateStore.reset()

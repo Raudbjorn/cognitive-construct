@@ -12,6 +12,7 @@ Pure stdlib + NumPy (zero pymdp / JAX / scipy):
 
 from __future__ import annotations
 
+import json
 import math
 import sqlite3
 import sys
@@ -155,11 +156,12 @@ def compute_handler_posteriors(
             }
             allowed_tuple = tuple(sorted(allowed))
 
+            counted_execs: set[tuple[str, str, str]] = set()
             if "step_executions" in tables:
                 for h in allowed_tuple:
                     rows = conn.execute(
                         """
-                        SELECT handler, status, postcondition_ok, taint_flagged, updated_at
+                        SELECT plan_id, step_id, handler, status, postcondition_ok, taint_flagged, updated_at
                         FROM step_executions
                         WHERE status != 'pending' AND handler = ?
                         ORDER BY updated_at DESC
@@ -168,6 +170,10 @@ def compute_handler_posteriors(
                         (h, window_limit),
                     ).fetchall()
                     for r in rows:
+                        plan_id = str(r["plan_id"] or "")
+                        step_id = str(r["step_id"] or "")
+                        if plan_id and step_id:
+                            counted_execs.add((h, plan_id, step_id))
                         ok = (
                             (r["status"] == "success")
                             and bool(r["postcondition_ok"])
@@ -181,7 +187,7 @@ def compute_handler_posteriors(
                 for h in allowed_tuple:
                     rows = conn.execute(
                         """
-                        SELECT source, signal_type, weight, timestamp
+                        SELECT source, signal_type, weight, context_json, timestamp
                         FROM feedback_signals
                         WHERE source = ?
                         ORDER BY id DESC
@@ -190,6 +196,17 @@ def compute_handler_posteriors(
                         (h, window_limit),
                     ).fetchall()
                     for r in rows:
+                        raw_ctx = r["context_json"] if "context_json" in r.keys() else None
+                        if raw_ctx:
+                            try:
+                                ctx = json.loads(raw_ctx)
+                            except (ValueError, TypeError):
+                                ctx = None
+                            if isinstance(ctx, dict):
+                                fb_plan = str(ctx.get("plan_id") or "")
+                                fb_step = str(ctx.get("step_id") or "")
+                                if fb_plan and fb_step and (h, fb_plan, fb_step) in counted_execs:
+                                    continue
                         sig = str(r["signal_type"] or "").lower()
                         w_sig = max(0.1, min(float(r["weight"] or 1.0), 2.0))
                         if sig == "useful":

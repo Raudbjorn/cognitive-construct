@@ -61,6 +61,8 @@ class SelfModelSnapshot:
     known_limitations: list[str] = field(default_factory=list)
     null_baseline: dict[str, Any] = field(default_factory=dict)
     prompt_variant_spread: dict[str, Any] = field(default_factory=dict)
+    handler_posteriors: dict[str, dict[str, Any]] = field(default_factory=dict)
+    conformal_calibration: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -73,6 +75,8 @@ class SelfModelSnapshot:
             "known_limitations": list(self.known_limitations),
             "null_baseline": self.null_baseline,
             "prompt_variant_spread": self.prompt_variant_spread,
+            "handler_posteriors": self.handler_posteriors,
+            "conformal_calibration": self.conformal_calibration,
         }
 
 
@@ -114,6 +118,21 @@ def build_self_model(
     if taint_total > 0:
         limitations.append(f"{taint_total} recent step output(s) blocked by deterministic taint/postcondition gate")
 
+    posteriors_dict: dict[str, dict[str, Any]] = {}
+    conformal_dict: dict[str, Any] = {}
+    try:
+        try:
+            from .epistemic import compute_handler_posteriors, fit_conformal_calibrator
+        except ImportError:
+            from epistemic import compute_handler_posteriors, fit_conformal_calibrator
+        posteriors_dict = {
+            k: v.to_dict()
+            for k, v in compute_handler_posteriors(db_path=db_path, window_limit=window_limit).items()
+        }
+        conformal_dict = fit_conformal_calibrator().to_dict()
+    except Exception:
+        pass
+
     return SelfModelSnapshot(
         generated_at=datetime.now(timezone.utc).isoformat(),
         capabilities=caps,
@@ -124,6 +143,8 @@ def build_self_model(
         known_limitations=limitations,
         null_baseline=evaluate_null_baseline(),
         prompt_variant_spread=evaluate_prompt_variant_spread(),
+        handler_posteriors=posteriors_dict,
+        conformal_calibration=conformal_dict,
     )
 
 
@@ -165,6 +186,23 @@ def render_iam_markdown(snapshot: SelfModelSnapshot) -> str:
         rel = f"{snapshot.calibrated_reliability.get(h, 0.85):.3f}"
         lines.append(f"| `{h}` | {total} | {sr} | {tb} | {avg_ms} | {p95_ms} | {rel} |")
 
+    if snapshot.handler_posteriors:
+        lines.extend([
+            "",
+            "## Epistemic Reliability Posteriors (Beta-Bernoulli)",
+            "",
+            "| Handler | Mean | Fail Upper (90%) | CI90 Width | n_eff | Regime |",
+            "|---|---:|---:|---:|---:|---|",
+        ])
+        for h in sorted(snapshot.handler_posteriors):
+            hp = snapshot.handler_posteriors[h]
+            lines.append(
+                f"| `{h}` | {hp.get('mean_reliability', 0.5):.3f} "
+                f"| {hp.get('failure_prob_upper', 0.5):.3f} "
+                f"| {hp.get('ci90_width', 1.0):.3f} "
+                f"| {hp.get('effective_samples', 0.0):.1f} "
+                f"| `{hp.get('regime', 'cold_start')}` |"
+            )
     lines.extend(["", "## Active Bratman Commitments", ""])
     if snapshot.active_commitments:
         for c in snapshot.active_commitments:

@@ -827,6 +827,11 @@ async def cmd_act(
                 select_execution_mode,
             )
             from .self_model import check_prior_to_mention, verify_intention_faithfulness
+            from .epistemic import (
+                beta_posterior_from_params,
+                compute_handler_posteriors,
+                evaluate_epistemic_efe,
+            )
         except ImportError:
             from classify import (
                 assess_information_completeness,
@@ -846,6 +851,11 @@ async def cmd_act(
                 select_execution_mode,
             )
             from self_model import check_prior_to_mention, verify_intention_faithfulness
+            from epistemic import (
+                beta_posterior_from_params,
+                compute_handler_posteriors,
+                evaluate_epistemic_efe,
+            )
 
         # Register default handlers and wire dispatch functions
         register_defaults()
@@ -882,9 +892,31 @@ async def cmd_act(
         except Exception:
             handler_stats = None
 
-        # Step 2: CASEL consequence-aware 6-mode execution policy
+        # Step 2: Epistemic uncertainty (Beta posterior + conformal set + EFE) & CASEL 6-mode policy
         h_cfg = get_handler(selected_handler)
+        handler_posterior = compute_handler_posteriors().get(selected_handler) or beta_posterior_from_params(
+            selected_handler, 1.0, 1.0, 0.0
+        )
         calibrated_p_fail = calibrate_failure_prob(classification.confidence, handler_stats)
+        # Constitution Rule 5: strictly monotonic tightening only when degraded with >=3 effective samples
+        if handler_posterior.effective_samples >= 3.0 and handler_posterior.regime == "degraded":
+            calibrated_p_fail = max(calibrated_p_fail, handler_posterior.failure_prob_upper)
+
+        efe_decision = evaluate_epistemic_efe(
+            confidence=classification.confidence,
+            margin=classification.margin,
+            conformal_set_size=len(classification.conformal_handler_set),
+            posterior=handler_posterior,
+            reversibility=h_cfg.reversibility if h_cfg else "read",
+            base_consequence=h_cfg.base_consequence if h_cfg else 0.25,
+            missing_critical_info=not completeness.info_complete,
+        )
+        epistemic_payload = {
+            "conformal_handler_set": list(classification.conformal_handler_set),
+            "handler_posterior": handler_posterior.to_dict(),
+            "efe": efe_decision.to_dict(),
+        }
+
         signals = RiskSignals(
             handler=selected_handler,
             failure_prob=calibrated_p_fail,
@@ -901,6 +933,7 @@ async def cmd_act(
         if not classification.above_threshold or policy_decision.mode == ExecutionMode.CLARIFY:
             result = format_clarification(classification, completeness=completeness)
             result["policy"] = policy_decision.to_dict()
+            result["epistemic"] = epistemic_payload
             if verbose:
                 result["classification"] = {
                     "candidates": [
@@ -921,6 +954,7 @@ async def cmd_act(
                 "handler": selected_handler,
                 "message": "Expected risk exceeds safe autonomous threshold; abstaining.",
                 "policy": policy_decision.to_dict(),
+                "epistemic": epistemic_payload,
                 "action": action,
             }
 
@@ -930,6 +964,7 @@ async def cmd_act(
                 "handler": selected_handler,
                 "message": f"Action requires explicit approval (--confirm): {policy_decision.rationale}",
                 "policy": policy_decision.to_dict(),
+                "epistemic": epistemic_payload,
                 "action": action,
             }
 
@@ -942,8 +977,7 @@ async def cmd_act(
             plan = build_plan(action, classification=classification)
 
         # Step 4: Pre-flight validation (Constitution Rule 3)
-        preflight = preflight_validate(plan, confirm=confirm)
-
+        preflight = preflight_validate(plan, confirm=confirm, epistemic_decision=efe_decision)
         if verbose:
             preflight_summary = {
                 "plan_id": plan.plan_id,
@@ -975,6 +1009,7 @@ async def cmd_act(
                     if f.severity == "CRITICAL"
                 ],
             }
+            result["epistemic"] = epistemic_payload
             if verbose:
                 result["preflight"] = preflight_summary
             return result
@@ -988,6 +1023,7 @@ async def cmd_act(
                 "confidence": round(classification.confidence, 3),
                 "policy": policy_decision.to_dict(),
                 "completeness": completeness.to_dict(),
+                "epistemic": epistemic_payload,
                 "steps": [
                     {
                         "step_id": s.step_id,
@@ -1067,6 +1103,7 @@ async def cmd_act(
             "confidence": round(classification.confidence, 3),
             "policy": policy_decision.to_dict(),
             "plan_id": plan.plan_id,
+            "epistemic": epistemic_payload,
             "faithfulness": faithfulness,
             "prior_to_mention": prior_to_mention,
             "outcomes": [

@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-import libsql_experimental as libsql
+try:
+    import libsql_experimental as libsql  # type: ignore[import-not-found]
+except ImportError:
+    libsql = None
 
 from .result import Err, Ok, Result
 from .types import DatabaseConfig, Entity, KnowledgeGraph, MemoryError, Relation
@@ -31,6 +36,21 @@ def get_database_config(
     resolved_url = url or os.environ.get(DB_URL_ENV_VAR) or DEFAULT_DB_URL
     resolved_token = auth_token or os.environ.get(DB_AUTH_TOKEN_ENV_VAR)
     return DatabaseConfig(url=resolved_url, auth_token=resolved_token)
+
+
+def _sanitize_fts_query(query: str, *, operator: str = "OR") -> str:
+    """Turn free text into a safe FTS5 MATCH expression.
+
+    Each token is quoted so punctuation and FTS operators in the query cannot
+    reach the parser as syntax. Returns "" when there is nothing to search.
+    """
+    import re
+
+    tokens = re.findall(r"\w+", query or "", flags=re.UNICODE)
+    if not tokens:
+        return ""
+    joiner = f" {operator} "
+    return joiner.join(f'"{tok}"' for tok in tokens)
 
 
 def _validate_entity(entity: Entity) -> Result[None, MemoryError]:
@@ -113,14 +133,29 @@ class MemoryClient:
         Must be called before using other methods.
         """
         try:
-            # Only pass auth_token if it's set (for remote Turso connections)
-            if self._config.auth_token:
-                self._conn = libsql.connect(
-                    self._config.url,
-                    auth_token=self._config.auth_token,
-                )
+            url = self._config.url
+            # Remote Turso / libsql:// requires libsql_experimental
+            if self._config.auth_token or url.startswith(("libsql://", "https://", "http://")):
+                if libsql is None:
+                    return Err(
+                        MemoryError(
+                            "libsql_experimental is required for remote LibSQL URLs",
+                            code="IMPORT_ERROR",
+                        )
+                    )
+                if self._config.auth_token:
+                    self._conn = libsql.connect(url, auth_token=self._config.auth_token)
+                else:
+                    self._conn = libsql.connect(url)
+            elif libsql is not None:
+                self._conn = libsql.connect(url)
             else:
-                self._conn = libsql.connect(self._config.url)
+                # Stdlib sqlite3 fallback for local file: URLs
+                local_path = url[len("file:"):] if url.startswith("file:") else url
+                if local_path != ":memory:":
+                    Path(local_path).parent.mkdir(parents=True, exist_ok=True)
+                self._conn = sqlite3.connect(local_path)
+                self._conn.execute("PRAGMA journal_mode=WAL;")
 
             # Create tables
             self._conn.execute("""
@@ -166,6 +201,50 @@ class MemoryClient:
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_relations_target ON relations(target)"
             )
+
+            # FTS5 full-text index over observations. Remote libsql may not
+            # support FTS5, so its absence is not fatal — search falls back
+            # to LIKE matching.
+            try:
+                # A database created before this index existed holds rows the
+                # triggers never saw; rebuild once, when the table is new.
+                fts_preexisting = self._conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='observations_fts'"
+                ).fetchone()
+                self._conn.execute("""
+                    CREATE VIRTUAL TABLE IF NOT EXISTS observations_fts USING fts5(
+                        entity_name, content,
+                        content='observations',
+                        content_rowid='id',
+                        tokenize='porter unicode61'
+                    )
+                """)
+                if not fts_preexisting:
+                    self._conn.execute(
+                        "INSERT INTO observations_fts (observations_fts) VALUES ('rebuild')"
+                    )
+                self._conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS observations_ai AFTER INSERT ON observations BEGIN
+                        INSERT INTO observations_fts (rowid, entity_name, content)
+                        VALUES (new.id, new.entity_name, new.content);
+                    END
+                """)
+                self._conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS observations_ad AFTER DELETE ON observations BEGIN
+                        INSERT INTO observations_fts (observations_fts, rowid, entity_name, content)
+                        VALUES ('delete', old.id, old.entity_name, old.content);
+                    END
+                """)
+                self._conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS observations_au AFTER UPDATE ON observations BEGIN
+                        INSERT INTO observations_fts (observations_fts, rowid, entity_name, content)
+                        VALUES ('delete', old.id, old.entity_name, old.content);
+                        INSERT INTO observations_fts (rowid, entity_name, content)
+                        VALUES (new.id, new.entity_name, new.content);
+                    END
+                """)
+            except sqlite3.OperationalError:
+                pass
 
             self._conn.commit()
             return Ok(None)
@@ -372,8 +451,16 @@ class MemoryClient:
         self,
         query: str,
         limit: int = DEFAULT_LIMIT,
+        *,
+        strict: bool = False,
     ) -> Result[list[Entity], MemoryError]:
-        """Search entities by name, type, or observations."""
+        """Search entities by name, type, or observations.
+
+        When ``strict=True`` (used by destructive operations such as ``forget``),
+        all query tokens must match (FTS5 ``AND`` + exact normalized ``LIKE``)
+        instead of broad ``OR`` expansion so unrelated memories sharing a single
+        word are never deleted.
+        """
         conn_check = self._check_connection()
         if conn_check.is_err():
             return conn_check  # type: ignore
@@ -381,6 +468,36 @@ class MemoryClient:
         try:
             safe_limit = _clamp_limit(limit)
             normalized_query = f"%{query.replace(' ', '%').replace('_', '%').replace('-', '%')}%"
+
+            # FTS5 full-text matches, aggregated per entity BEFORE LIMIT so one
+            # entity with multiple matching observations cannot consume multiple
+            # slots and starve other matching entities.
+            fts_rows: list[tuple] = []
+            fts_tokens = _sanitize_fts_query(query, operator="AND" if strict else "OR")
+            if fts_tokens:
+                try:
+                    fts_rows = self._conn.execute(
+                        """
+                        WITH matched AS MATERIALIZED (
+                            SELECT
+                                e.name AS name,
+                                e.entity_type AS entity_type,
+                                bm25(observations_fts) AS bm25_score
+                            FROM observations_fts
+                            JOIN observations o ON o.id = observations_fts.rowid
+                            JOIN entities e ON e.name = o.entity_name
+                            WHERE observations_fts MATCH ?
+                        )
+                        SELECT name, entity_type, MIN(bm25_score) AS best_score
+                        FROM matched
+                        GROUP BY name, entity_type
+                        ORDER BY best_score ASC
+                        LIMIT ?
+                        """,
+                        (fts_tokens, safe_limit),
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    fts_rows = []
 
             rows = self._conn.execute(
                 """
@@ -403,6 +520,10 @@ class MemoryClient:
                 (normalized_query,) * 5 + (safe_limit,),
             ).fetchall()
 
+            if fts_rows:
+                # FTS matches first (best match), then the LIKE matches, capped to safe_limit.
+                seen = {r[0] for r in fts_rows}
+                rows = (list(fts_rows) + [r for r in rows if r[0] not in seen])[:safe_limit]
             entities: list[Entity] = []
             for row in rows:
                 observations = self._conn.execute(
@@ -519,12 +640,16 @@ class MemoryClient:
         self,
         query: str,
         limit: int | None = None,
+        *,
+        strict: bool = False,
     ) -> Result[KnowledgeGraph, MemoryError]:
         """Search for entities and their relations."""
         if not query or not query.strip():
             return Err(MemoryError("Query cannot be empty", code="INVALID_QUERY"))
 
-        entities_result = await self.search_entities(query, limit or DEFAULT_LIMIT)
+        entities_result = await self.search_entities(
+            query, limit or DEFAULT_LIMIT, strict=strict
+        )
         if entities_result.is_err():
             return entities_result  # type: ignore
 

@@ -8,12 +8,16 @@ See SPEC.md Section 3.4 for pass definitions.
 
 from __future__ import annotations
 
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .planner import ActionPlan, CyclicDependencyError, PlanStep, topological_sort
+try:
+    from .planner import ActionPlan, CyclicDependencyError, PlanStep, topological_sort
+except ImportError:
+    from planner import ActionPlan, CyclicDependencyError, PlanStep, topological_sort
 
 # Ensure shared is importable
 _repo_root = Path(__file__).resolve().parent.parent.parent
@@ -94,7 +98,10 @@ _REQUIRED_INPUTS: dict[str, set[str]] = {
 def _get_capabilities() -> dict[str, dict[str, Any]]:
     """Load capabilities, returning empty dict on failure."""
     try:
-        from .volition import cmd_capabilities
+        try:
+            from .volition import cmd_capabilities
+        except ImportError:
+            from volition import cmd_capabilities
 
         return cmd_capabilities()
     except Exception:
@@ -223,14 +230,57 @@ def pass_risk_assessment(
                 remediation="Add --confirm flag",
             ))
 
-        # High-risk steps trigger rhetoric preflight if enabled
+        # High-risk steps trigger rhetoric preflight validation if enabled
         if step.risk_level == "HIGH" and rhetoric_preflight:
+            rhetoric_note = "RHETORIC_PREFLIGHT is enabled; deliberation will be requested"
+            try:
+                rhetoric_scripts = str(_repo_root / "rhetoric" / "scripts")
+                if rhetoric_scripts not in sys.path:
+                    sys.path.insert(0, rhetoric_scripts)
+                from toulmin.models import (
+                    ArgumentGraph, Claim, ClaimScope, Confidence,
+                    DataSource, DataStrength, Datum, InferenceType, Warrant,
+                )
+                from toulmin.validate import validate as toulmin_validate
+
+                graph = ArgumentGraph(
+                    claim=Claim(
+                        text=f"Execute high-risk action: {step.action}",
+                        scope=ClaimScope.PARTICULAR,
+                        confidence=Confidence.PROBABLE if confirm else Confidence.SPECULATIVE,
+                    ),
+                    data=[
+                        Datum(
+                            text="User explicitly confirmed action" if confirm else "Unconfirmed user request",
+                            source=DataSource.USER_STATED,
+                            strength=DataStrength.MODERATE if confirm else DataStrength.WEAK,
+                        )
+                    ],
+                    warrant=Warrant(
+                        text="Confirmed high-risk operations satisfy executive safety prerequisites",
+                        inference_type=InferenceType.INDUCTIVE,
+                    ),
+                )
+                vres = toulmin_validate(graph)
+                rhetoric_note = (
+                    f"Rhetoric validation status={vres.status.value} "
+                    f"({len(vres.flags)} flags, {len(vres.critical_flags)} critical)"
+                )
+            except Exception as exc:
+                flags.append(PreflightFlag(
+                    type="preflight_internal_error",
+                    severity="CRITICAL",
+                    step_id=step.step_id,
+                    description=f"Rhetoric preflight validation failed internally: {exc}",
+                    remediation="Inspect Rhetoric validator/import error before executing high-risk step",
+                ))
+
             flags.append(PreflightFlag(
                 type="rhetoric_preflight_required",
                 severity="WARNING",
                 step_id=step.step_id,
                 description="High-risk step requires Rhetoric deliberation",
-                remediation="RHETORIC_PREFLIGHT is enabled; deliberation will be requested",
+                remediation=rhetoric_note,
             ))
 
     return PassResult(
@@ -301,6 +351,121 @@ def pass_dependency_check(plan: ActionPlan) -> PassResult:
 
 
 # ---------------------------------------------------------------------------
+# Pass 5: Commitment coherence (Hybrid BDI / Bratman — arXiv:2509.16784v1)
+# ---------------------------------------------------------------------------
+
+def pass_commitment_coherence(
+    plan: ActionPlan,
+    commitments: list[Any] | None = None,
+) -> PassResult:
+    """Pass 5: Verify every step honors active persistent BDI commitments."""
+    flags: list[PreflightFlag] = []
+    try:
+        try:
+            from .commitments import CommitmentStore, check_step_against_commitments
+        except ImportError:
+            from commitments import CommitmentStore, check_step_against_commitments
+
+        active = commitments if commitments is not None else CommitmentStore().list_active()
+        if not active:
+            return PassResult(status="pass", flags=[])
+
+        for step in plan.steps:
+            violations = check_step_against_commitments(
+                step.handler, step.action, step.inputs, active
+            )
+            for v in violations:
+                flags.append(PreflightFlag(
+                    type="commitment_violation",
+                    severity="CRITICAL",
+                    step_id=step.step_id,
+                    description=v["reason"],
+                    remediation=(
+                        f"Modify the request to honor commitment '{v['commitment_id']}' "
+                        f"or explicitly revoke it with `volition.py commit revoke {v['commitment_id']}`"
+                    ),
+                ))
+    except Exception as exc:
+        flags.append(PreflightFlag(
+            type="preflight_internal_error",
+            severity="CRITICAL",
+            step_id="plan",
+            description=f"Commitment store check failed internally: {exc}",
+            remediation="Verify StateStore readability and permissions before executing",
+        ))
+
+    return PassResult(status="flagged" if flags else "pass", flags=flags)
+
+
+# ---------------------------------------------------------------------------
+# Pass 6: Information flow / Contextual Integrity (PrivacyFlow — arXiv:2610.40714v1)
+# ---------------------------------------------------------------------------
+
+_SENSITIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("api_key_or_token", re.compile(r"\b(?:sk-[a-zA-Z0-9_\-]{12,}|sk-ant-[a-zA-Z0-9_\-]{10,}|ghp_[a-zA-Z0-9]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9\-._~+/]+=*)\b")),
+    ("private_key_block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
+    ("credential_file", re.compile(r"(?:^|[\s/])(?:\.env(?:\.local)?|id_rsa|id_ed25519|credentials\.json|secrets\.ya?ml)\b", re.IGNORECASE)),
+    ("password_assignment", re.compile(r"\b(?:password|passwd|api_secret|private_key)\s*[:=]\s*\S+", re.IGNORECASE)),
+)
+_EXTERNAL_SINK_HANDLERS = frozenset({"web_search", "security"})
+
+
+def pass_information_flow(plan: ActionPlan) -> PassResult:
+    """Pass 6: Trace sensitivity labels across DAG steps to prevent secret egress."""
+    flags: list[PreflightFlag] = []
+    step_sensitivity: dict[str, set[str]] = {}
+
+    try:
+        ordered_steps = topological_sort(plan.steps)
+    except CyclicDependencyError:
+        ordered_steps = list(plan.steps)
+
+    for step in ordered_steps:
+        detected: set[str] = set()
+        blob = f"{step.action} {' '.join(str(v) for v in step.inputs.values())}"
+        for label, pat in _SENSITIVE_PATTERNS:
+            if pat.search(blob):
+                detected.add(label)
+
+        # Explicit caller sensitivity tag
+        if str(step.inputs.get("sensitivity", "")).lower() in ("secret", "confidential", "pii"):
+            detected.add(f"tagged_{str(step.inputs['sensitivity']).lower()}")
+
+        # Propagate sensitivity from upstream DAG dependencies
+        for dep_id in step.depends_on:
+            detected.update(step_sensitivity.get(dep_id, set()))
+        for val in step.inputs.values():
+            if isinstance(val, str) and "." in val:
+                ref = val.split(".", 1)[0]
+                detected.update(step_sensitivity.get(ref, set()))
+
+        step_sensitivity[step.step_id] = detected
+
+        # Block sensitive data flowing into external network sinks
+        if detected and step.handler in _EXTERNAL_SINK_HANDLERS:
+            flags.append(PreflightFlag(
+                type="sensitive_data_egress",
+                severity="CRITICAL",
+                step_id=step.step_id,
+                description=(
+                    f"Sensitive data ({', '.join(sorted(detected))}) would flow to "
+                    f"external sink handler '{step.handler}'"
+                ),
+                remediation="Redact secrets/credentials before sending queries to external network tools",
+            ))
+        elif detected and step.handler == "llm_call" and "private_key_block" in detected:
+            flags.append(PreflightFlag(
+                type="sensitive_data_egress",
+                severity="CRITICAL",
+                step_id=step.step_id,
+                description="Private key material detected in payload targeting external LLM",
+                remediation="Strip private keys before invoking external LLM providers",
+            ))
+
+    return PassResult(status="flagged" if flags else "pass", flags=flags)
+
+
+# ---------------------------------------------------------------------------
 # Full validation pipeline
 # ---------------------------------------------------------------------------
 
@@ -308,8 +473,9 @@ def preflight_validate(
     plan: ActionPlan,
     capabilities: dict[str, Any] | None = None,
     confirm: bool = False,
+    commitments: list[Any] | None = None,
 ) -> PreflightResult:
-    """Run all four pre-flight validation passes.
+    """Run all six pre-flight validation passes.
 
     Constitution Rule 3: CRITICAL flags block execution.
     """
@@ -327,6 +493,8 @@ def preflight_validate(
         "input_validation": pass_input_validation(plan),
         "risk_assessment": pass_risk_assessment(plan, confirm, rhetoric_preflight),
         "dependency_check": pass_dependency_check(plan),
+        "commitment_coherence": pass_commitment_coherence(plan, commitments=commitments),
+        "information_flow": pass_information_flow(plan),
     }
 
     result = PreflightResult(

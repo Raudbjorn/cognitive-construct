@@ -44,9 +44,9 @@ _CODE_PATTERNS = [
     re.compile(r"\bfrom\s+\w+\s+import\b"),
 ]
 _TIME_KEYWORDS = frozenset([
-    "latest", "current", "2024", "2025", "2026",
-    "recent", "news", "update", "today", "now",
+    "latest", "current", "recent", "news", "update", "today", "now",
 ])
+_YEAR_RE = re.compile(r"\b20[2-3]\d\b")
 _LIBRARY_KEYWORDS = frozenset([
     "how to use", "api", "documentation", "docs", "example", "tutorial",
     "guide", "reference", "getting started", "quickstart",
@@ -346,7 +346,7 @@ def _classify(query: str) -> str:
         return "code_context"
 
     words = set(query.split())
-    if words & _TIME_KEYWORDS:
+    if (words & _TIME_KEYWORDS) or _YEAR_RE.search(query):
         return "general_search"
 
     if any(kw in query for kw in _LIBRARY_KEYWORDS):

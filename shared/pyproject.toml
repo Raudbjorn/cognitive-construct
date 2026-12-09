@@ -1,14 +1,26 @@
 [project]
 name = "cognitive-construct-shared"
-version = "1.0.0"
+version = "1.1.0"
 description = "Shared utilities for Cognitive Construct skills"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = [
-    "model2vec>=0.7.0",
+    "model2vec>=0.12.1",
     "numpy>=2.2.0",
 ]
 
 [project.optional-dependencies]
+validation = [
+    "pydantic>=2.0",
+    "pyyaml>=6.0",
+]
+mcp = [
+    "mcp>=1.0.0",
+]
+all = [
+    "pydantic>=2.0",
+    "pyyaml>=6.0",
+    "mcp>=1.0.0",
+]
 dev = [
     "pytest>=7.0",
     "ruff>=0.1.0",

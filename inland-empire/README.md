@@ -151,7 +151,7 @@ All commands return JSON with `"status": "ok"` or `"status": "error"`:
 }
 ```
 
-Backend failures are isolated — if one backend fails, others still return results. The `partial` flag in responses indicates incomplete results. When the semantic backend is unavailable, patterns fall back to graph storage automatically.
+Backend failures are isolated — if one backend fails, others still return results. The `partial` flag is `true` when a backend fails/times out or when `degraded_reasons` is non-empty (note: `degraded_reasons: ["model2vec_unavailable"]` means semantic ranking degraded to lexical overlap, not that results are missing). When the semantic backend is unavailable, patterns fall back to graph storage automatically.
 
 ## Directory Structure
 

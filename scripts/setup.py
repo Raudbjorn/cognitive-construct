@@ -48,6 +48,25 @@ import httpx
 # Constants
 CONSTRUCT_ROOT = Path(__file__).parent.parent
 SKILLS = ["encyclopedia", "inland-empire", "rhetoric", "volition"]
+
+# The per-capability provider registry is the single source of truth for what
+# each skill needs. Import it rather than restating the requirements here.
+if str(CONSTRUCT_ROOT) not in sys.path:
+    sys.path.insert(0, str(CONSTRUCT_ROOT))
+try:
+    from shared.config_check import SKILL_PROVIDER_VARS
+except ImportError:  # pragma: no cover - setup.py must still run standalone
+    SKILL_PROVIDER_VARS = {}
+
+# The capability each skill can run with zero credentials. Since the standalone
+# rework every skill has one; the API keys only unlock optional external
+# adapters (web search, hosted LLMs, Shodan, hosted memory).
+SKILL_CORE_CAPABILITY: dict[str, str] = {
+    "encyclopedia": "local_corpus",
+    "rhetoric": "validate",
+    "volition": "code_edit",
+    "inland-empire": "default",
+}
 BROWSER_TAB_DELAY_SECONDS = 0.3  # Delay between opening browser tabs to prevent chaos
 console = Console()
 
@@ -176,36 +195,6 @@ ENCYCLOPEDIA_CONFIG = SkillConfig(
             benefit="Ad-free, privacy-focused search. High quality results.",
             free_tier="",  # No free tier
         ),
-        ConfigVar(
-            name="TAVILY_API_KEY",
-            description="Tavily - AI search API",
-            requirement=Requirement.OPTIONAL,
-            url="https://tavily.com/",
-            validator=validate_nonempty,
-            test_endpoint="tavily",
-            benefit="Search optimized for LLMs. Good for fact retrieval.",
-            free_tier="1000 searches/month free",
-        ),
-        ConfigVar(
-            name="BRAVE_API_KEY",
-            description="Brave Search API",
-            requirement=Requirement.OPTIONAL,
-            url="https://brave.com/search/api/",
-            validator=validate_nonempty,
-            test_endpoint="brave",
-            benefit="Independent search index. Privacy-focused.",
-            free_tier="2000 queries/month free",
-        ),
-        ConfigVar(
-            name="SERPER_API_KEY",
-            description="Serper - Google Search API",
-            requirement=Requirement.OPTIONAL,
-            url="https://serper.dev/",
-            validator=validate_nonempty,
-            test_endpoint="serper",
-            benefit="Google search results via API. Most comprehensive web coverage.",
-            free_tier="2500 searches free (one-time)",
-        ),
     ],
 )
 
@@ -259,11 +248,20 @@ INLAND_EMPIRE_CONFIG = SkillConfig(
 RHETORIC_CONFIG = SkillConfig(
     name="rhetoric",
     display_name="Rhetoric",
-    description="Reasoning engine (needs 2+ LLM keys)",
+    description="Toulmin argumentation engine (1+ LLM key for plan; validate/demo offline)",
     icon="💭",
-    min_required=2,
+    min_required=1,
     required_groups=["llm"],
     variables=[
+        ConfigVar(
+            name="INCEPTION_API_KEY",
+            description="Inception Labs Mercury API (preferred for analogy bridge + plan)",
+            requirement=Requirement.RECOMMENDED,
+            url="https://platform.inceptionlabs.ai/",
+            validator=validate_nonempty,
+            group="llm",
+            benefit="Mercury diffusion LLM for structural analogies and Toulmin decomposition.",
+        ),
         ConfigVar(
             name="OPENAI_API_KEY",
             description="OpenAI API",
@@ -298,8 +296,8 @@ RHETORIC_CONFIG = SkillConfig(
             free_tier="Some free models available",
         ),
         ConfigVar(
-            name="GOOGLE_CLOUD_API_KEY",
-            description="Google Cloud / Gemini API",
+            name="GEMINI_API_KEY",
+            description="Google Gemini API",
             requirement=Requirement.OPTIONAL,
             url="https://aistudio.google.com/apikey",
             validator=validate_api_key_format("AIza"),
@@ -549,9 +547,6 @@ def get_api_test_config(name: str, key: str) -> tuple[str, dict[str, str], str, 
         "exa": ("https://api.exa.ai/search", {"x-api-key": key, "Content-Type": "application/json"}, "POST", {"query": "test", "numResults": 1}),
         "perplexity": ("https://api.perplexity.ai/chat/completions", {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, "POST", {"model": "sonar", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}),
         "kagi": ("https://kagi.com/api/v0/enrich/web?q=test", {"Authorization": f"Bot {key}"}, "GET", None),
-        "tavily": ("https://api.tavily.com/search", {"Content-Type": "application/json"}, "POST", {"api_key": key, "query": "test", "max_results": 1}),
-        "brave": ("https://api.search.brave.com/res/v1/web/search?q=test", {"X-Subscription-Token": key}, "GET", None),
-        "serper": ("https://google.serper.dev/search", {"X-API-KEY": key, "Content-Type": "application/json"}, "POST", {"q": "test"}),
         "mem0": ("https://api.mem0.ai/v1/memories/?user_id=test", {"Authorization": f"Token {key}"}, "GET", None),
         "shodan": (f"https://api.shodan.io/api-info?key={key}", {}, "GET", None),
     }
@@ -644,8 +639,25 @@ async def run_all_tests(all_config: dict[str, dict[str, str]], detected: dict[st
 # Status Display
 # ============================================================================
 
-def check_skill_status(skill_config: SkillConfig, all_config: dict[str, dict[str, str]], detected: dict[str, str] | None = None) -> tuple[bool, list[str], list[str]]:
-    """Check if a skill is properly configured."""
+def _core_capability_needs_keys(skill_name: str) -> bool:
+    """Whether the skill's zero-credential core capability actually needs keys."""
+    capability = SKILL_CORE_CAPABILITY.get(skill_name)
+    if capability is None:
+        return True
+    required = SKILL_PROVIDER_VARS.get(skill_name, {}).get(capability)
+    if required is None:
+        return True
+    return bool(required)
+
+
+def check_skill_status(skill_config: SkillConfig, all_config: dict[str, dict[str, str]], detected: dict[str, str] | None = None) -> tuple[bool, list[str], list[str], list[str]]:
+    """Check if a skill is usable, and what optional keys it is missing.
+
+    Returns (is_ready, configured, missing, optional). A skill is ready when
+    its core capability works; every skill has a zero-credential core
+    capability, so `missing` is normally empty and the API keys show up as
+    `optional` — they unlock external adapters, they are not a prerequisite.
+    """
     configured = []
     missing = []
     group_coverage = {}
@@ -667,6 +679,11 @@ def check_skill_status(skill_config: SkillConfig, all_config: dict[str, dict[str
                         missing.append(f"(one of {group} group)")
                     break
 
+    if not _core_capability_needs_keys(skill_config.name):
+        # The skill works right now; the remaining keys only unlock the
+        # optional external adapters.
+        return True, configured, [], missing
+
     is_ready = len(missing) == 0
     if skill_config.min_required > 0:
         llm_count = sum(1 for var in skill_config.variables
@@ -676,7 +693,7 @@ def check_skill_status(skill_config: SkillConfig, all_config: dict[str, dict[str
             if not any("llm" in m for m in missing):
                 missing.append(f"(need {skill_config.min_required}+ LLM keys)")
 
-    return is_ready, configured, missing
+    return is_ready, configured, missing, []
 
 
 def create_status_table(all_config: dict[str, dict[str, str]], detected: dict[str, str] | None = None) -> Table:
@@ -686,9 +703,10 @@ def create_status_table(all_config: dict[str, dict[str, str]], detected: dict[st
     table.add_column("Status", justify="center")
     table.add_column("Configured", style="green")
     table.add_column("Missing", style="yellow")
+    table.add_column("Optional keys", style="dim")
 
     for skill_config in ALL_CONFIGS:
-        is_ready, configured, missing = check_skill_status(skill_config, all_config, detected)
+        is_ready, configured, missing, optional = check_skill_status(skill_config, all_config, detected)
 
         status = "[green]✓ Ready[/]" if is_ready else "[yellow]○ Setup needed[/]"
         icon = SKILL_ICONS.get(skill_config.name, "")
@@ -701,11 +719,16 @@ def create_status_table(all_config: dict[str, dict[str, str]], detected: dict[st
         if len(missing) > 2:
             missing_str += f" +{len(missing) - 2}"
 
+        optional_str = ", ".join(optional[:2])
+        if len(optional) > 2:
+            optional_str += f" +{len(optional) - 2}"
+
         table.add_row(
             f"{icon} {skill_config.display_name}",
             status,
             configured_str or "-",
             missing_str or "-",
+            optional_str or "-",
         )
 
     return table
@@ -930,13 +953,27 @@ def first_run_wizard():
     # Ask what to configure
     console.print()
     skills_needing_setup = []
+    skills_with_optional = []
     for skill_config in ALL_CONFIGS:
-        is_ready, _, _ = check_skill_status(skill_config, all_config, detected)
+        is_ready, _, _, optional = check_skill_status(skill_config, all_config, detected)
         if not is_ready:
             skills_needing_setup.append(skill_config)
+        elif optional:
+            skills_with_optional.append(skill_config)
 
     if not skills_needing_setup:
-        console.print("[green]✓ All skills are configured![/]")
+        if skills_with_optional:
+            console.print("[green]✓ All skills work with zero credentials.[/]")
+            console.print(
+                f"[dim]{len(skills_with_optional)} skill(s) can unlock optional external "
+                "adapters (web search, hosted LLMs) with API keys[/]"
+            )
+            if Confirm.ask("\nConfigure optional API keys now?", default=False):
+                for skill_config in skills_with_optional:
+                    configure_skill_interactive(skill_config, all_config, detected)
+                    all_config = load_all_config()  # Reload after each
+        else:
+            console.print("[green]✓ All skills are configured![/]")
         if Confirm.ask("\nWould you like to test API connectivity?", default=True):
             show_test_results()
         return

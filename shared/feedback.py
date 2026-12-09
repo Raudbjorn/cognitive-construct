@@ -140,6 +140,8 @@ class FeedbackCollector:
         self._source_scores: Dict[str, List[float]] = defaultdict(list)
         self._pattern_scores: Dict[str, List[float]] = defaultdict(list)
         self._recent_signals: List[FeedbackSignal] = []
+        self._loaded_from_disk: bool = False
+        self._use_state_store: bool = storage_path is None
 
     @classmethod
     def get_instance(cls) -> "FeedbackCollector":
@@ -157,8 +159,7 @@ class FeedbackCollector:
         """Record a feedback signal."""
         # Append to storage
         async with self._lock:
-            with open(self._signals_file, "a") as f:
-                f.write(json.dumps(signal.to_dict()) + "\n")
+            self._persist_signal(signal)
 
         # Update in-memory caches
         self._recent_signals.append(signal)
@@ -166,6 +167,28 @@ class FeedbackCollector:
 
         # Emit feedback event for downstream subscribers
         await self._emit_feedback_event(signal)
+
+    def record_sync(self, signal: FeedbackSignal) -> None:
+        """Synchronously record and persist a feedback signal (for CLI use)."""
+        self._persist_signal(signal)
+        self._recent_signals.append(signal)
+        self._update_scores(signal)
+        self._emit_feedback_event_sync(signal)
+
+    def _persist_signal(self, signal: FeedbackSignal) -> None:
+        """Write signal to SQLite StateStore (default) and JSONL fallback."""
+        data = signal.to_dict()
+        if self._use_state_store:
+            try:
+                from .state_store import StateStore
+                StateStore.get_instance().record_feedback_signal(data)
+            except Exception:
+                pass
+        try:
+            with open(self._signals_file, "a") as f:
+                f.write(json.dumps(data) + "\n")
+        except OSError:
+            pass
 
     def _update_scores(self, signal: FeedbackSignal) -> None:
         """Update source and pattern scores based on a signal."""
@@ -192,17 +215,15 @@ class FeedbackCollector:
             if len(self._pattern_scores[pattern]) > 100:
                 self._pattern_scores[pattern] = self._pattern_scores[pattern][-100:]
 
-    async def _emit_feedback_event(self, signal: FeedbackSignal) -> None:
-        """Emit a feedback event for the event store."""
+    def _emit_feedback_event_sync(self, signal: FeedbackSignal) -> None:
+        """Persist a feedback event to the shared Blackboard StateStore."""
         event_type = EventType.FEEDBACK_USEFUL if signal.signal_type == SignalType.USEFUL else (
             EventType.FEEDBACK_NOT_USEFUL if signal.signal_type == SignalType.NOT_USEFUL else
             EventType.FEEDBACK_PARTIAL if signal.signal_type == SignalType.PARTIAL else
             EventType.FEEDBACK_TIMEOUT
         )
-
         try:
-            # Import here to avoid circular dependency
-            from skills.skills.inland_empire.event_store import EventStore
+            from .state_store import publish_event
 
             event = create_event(
                 event_type=event_type,
@@ -215,11 +236,13 @@ class FeedbackCollector:
                     "weight": signal.weight,
                 },
             )
-            store = EventStore()
-            await store.append(event)
+            publish_event(event)
         except Exception:
-            # Feedback events are best-effort
             pass
+
+    async def _emit_feedback_event(self, signal: FeedbackSignal) -> None:
+        """Emit a feedback event to the shared Blackboard StateStore."""
+        self._emit_feedback_event_sync(signal)
 
     def aggregate(
         self,
@@ -324,27 +347,49 @@ class FeedbackCollector:
         recommended.sort(key=lambda x: x[1], reverse=True)
         return [source for source, _ in recommended]
 
-    async def load_from_disk(self) -> None:
-        """Load signals from persistent storage into memory."""
-        if not self._signals_file.exists():
+    def load_from_disk_sync(self, force: bool = False) -> None:
+        """Synchronously load persisted signals from StateStore / JSONL."""
+        if self._loaded_from_disk and not force:
             return
+        self._loaded_from_disk = True
 
         signals: List[FeedbackSignal] = []
-        with open(self._signals_file, "r") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                    signal = FeedbackSignal.from_dict(data)
-                    signals.append(signal)
-                    self._update_scores(signal)
-                except (json.JSONDecodeError, KeyError):
-                    continue
+        raw_records: List[Dict[str, Any]] = []
 
-        # Keep only recent signals in memory (last 1000)
+        if self._use_state_store:
+            try:
+                from .state_store import StateStore
+                raw_records = StateStore.get_instance().load_feedback_signals(limit=1000)
+            except Exception:
+                raw_records = []
+
+        if not raw_records and self._signals_file.exists():
+            try:
+                with open(self._signals_file, "r") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            raw_records.append(json.loads(line))
+                        except json.JSONDecodeError:
+                            continue
+            except OSError:
+                pass
+
+        for data in raw_records:
+            try:
+                signal = FeedbackSignal.from_dict(data)
+                signals.append(signal)
+                self._update_scores(signal)
+            except (KeyError, ValueError, TypeError):
+                continue
+
         self._recent_signals = signals[-1000:]
+
+    async def load_from_disk(self) -> None:
+        """Load signals from persistent storage into memory."""
+        self.load_from_disk_sync(force=True)
 
 
 async def record_feedback(

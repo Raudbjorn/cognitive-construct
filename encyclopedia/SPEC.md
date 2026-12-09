@@ -4,7 +4,7 @@
 
 **Version:** 0.2.0-draft
 **Status:** Partial Implementation (Phases 1–2 complete, Phases 3–6 design)
-**Depends on:** `shared.embeddings`, `shared.fusion`, `shared.vocabulary`, `shared.query_pipeline`, `shared.events`, `shared.membrane`, `shared.synergies`, `shared.feedback`, `shared.mcp_client`
+**Depends on:** `shared.embeddings`, `shared.fusion`, `shared.vocabulary`, `shared.query_pipeline`, `shared.events`, `shared.membrane`, `shared.synergies`, `shared.feedback`, `shared.state_store`
 
 ---
 
@@ -218,7 +218,7 @@ EARS acceptance:
 - Graceful degradation at every layer
 
 **Out of scope (this version):**
-- Adding new backend sources (Kagi, SearXNG, CodeGraphContext remain optional/stub)
+- Adding new backend sources (Kagi and SearXNG remain optional/stub)
 - Streaming results to the user during query execution
 - Multi-query session context ("search again but exclude React results")
 - User-configurable source weights via CLI flags
@@ -236,7 +236,7 @@ EARS acceptance:
 | NFR-6 | Availability | If `shared.fusion` import fails, the system SHALL fall back to priority-based dedup |
 | NFR-7 | Availability | If all sources for a query type are unavailable, the system SHALL attempt cross-type fallback before failing |
 | NFR-8 | Determinism | Given identical query, vocabulary, and source results, fusion scores SHALL be identical |
-| NFR-9 | Memory | Vocabulary + embedding model SHALL not exceed 25MB resident (vocabulary ~1MB, Model2Vec ~8MB, cache ~16MB) |
+| NFR-9 | Memory | Vocabulary + embedding model SHALL not exceed 45MB resident (vocabulary ~1MB, Model2Vec ~29MB as the F32 static model `minishlab/potion-base-8M`, cache ~16MB). **Status: not met** — the measured model is 29,528×256 F32 (30,236,760 B), not the ~8MB originally assumed; the embedding path is optional and the skill degrades to lexical/FTS5 |
 | NFR-10 | Auditability | Every search SHALL be loggable with query analysis, source dispatch, and fusion scores |
 
 ---
@@ -462,18 +462,19 @@ constant (default 60), and `rankᵢ(d)` is the document's position in source
 
 **Per-query-type source weights:**
 
-| Query Type | Context7 | Exa | Perplexity | Kagi | SearXNG | mcp-git-ingest | CodeGraph |
-|-----------|----------|-----|------------|------|---------|----------------|-----------|
-| library_docs | 0.40 | 0.30 | 0.20 | 0.10 | — | — | — |
-| general_search | — | 0.35 | 0.35 | 0.20 | 0.10 | — | — |
-| code_context | — | 0.20 | 0.15 | — | — | 0.40 | 0.25 |
-| repository | — | 0.20 | — | — | — | 0.70 | 0.10 |
+| Query Type | Context7 | Exa | Perplexity | Kagi | SearXNG | local_corpus |
+|-----------|----------|-----|------------|------|---------|--------------|
+| library_docs | 0.60 | 0.40 | — | — | — | — |
+| general_search | — | 0.35 | 0.35 | 0.15 | 0.15 | — |
+| code_context | — | 0.30 | — | — | — | 0.70 |
+| repository | — | — | — | — | — | 1.00 |
 
 **Weight rationale:** Context7 dominates `library_docs` because it has
 curated, version-specific documentation — the highest-signal source for
 that query type. For `general_search`, Exa and Perplexity are balanced
-because neither consistently outperforms the other. `mcp-git-ingest` dominates
-`code_context` and `repository` because it has direct repository access.
+because neither consistently outperforms the other. The `local_corpus`
+dominates `code_context` and `repository` because it has direct, offline
+access to the indexed repository.
 
 **Fallback:** When weights are unavailable for a query type (unknown or custom),
 the engine falls back to equal weights across all responding sources. This is
@@ -656,7 +657,7 @@ The complete lifecycle of a single search query:
     │ Fan out to target sources with per-source timeout
     │ keyword_query → Exa, Kagi, SearXNG
     │ semantic_query → Perplexity, Context7
-    │ repo_hint → mcp-git-ingest
+    │ repo_hint → local corpus
     ▼
  6. RESULT COLLECTION
     │ Gather results, record successes/failures in circuit breakers
@@ -975,7 +976,7 @@ After 500 queries with quality profiling:
 
 - **Python >= 3.12** (consistent with all Cognitive Construct skills)
 - **model2vec** (`minishlab/potion-base-8M`): Static embeddings for semantic
-  cache and dedup (already in `shared.embeddings`, ~8MB)
+  cache and dedup (already in `shared.embeddings`, ~29MB F32 static model)
 - **pydantic**: Data validation (already in `shared.validators`)
 - **No new external dependencies**: all infrastructure exists in `shared/`
 

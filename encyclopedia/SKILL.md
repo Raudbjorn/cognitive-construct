@@ -8,12 +8,13 @@ metadata:
 ---
 
 # Encyclopedia: The World's Knowledge
+<img src="../docs/assets/designs/pale-circuit-encyclopedia.png" alt="Encyclopedia — Pale Circuit Software box art" width="260" />
 
 > "A billion pages, a billion facts. The Encyclopedia knows all."
 
 ## Overview
 
-**Encyclopedia** is the knowledge skill of the Cognitive Construct. It aggregates multiple information sources into a unified, reliable interface: library documentation via Context7, web search via Exa, Perplexity, and (optionally) Kagi, code analysis via repository inspection, and optional advanced sources like SearXNG and CodeGraphContext.
+**Encyclopedia** is the knowledge skill of the Cognitive Construct. It aggregates multiple information sources into a unified, reliable interface: library documentation via Context7, web search via Exa, Perplexity, and (optionally) Kagi, offline code analysis via a local SQLite FTS5 corpus, and the optional SearXNG meta-search source.
 
 The retrieval pipeline processes every query through six phases:
 
@@ -29,7 +30,7 @@ Each phase degrades gracefully via import guards — if a dependency is missing,
 ## Commands
 
 ### `search "<query>"`
-Perform a knowledge search across all available sources. Include `repo:owner/name` anywhere in the query to automatically pull repository context from `mcp-git-ingest` (and CodeGraphContext when enabled).
+Perform a knowledge search across all available sources. Include `repo:owner/name` anywhere in the query to route the search to the offline local corpus instead of the web sources.
 
 ```bash
 python3 scripts/encyclopedia.py search "repo:anthropics/anthology describe auth middleware"
@@ -37,8 +38,19 @@ python3 scripts/encyclopedia.py search "kubernetes auth middleware" --verbose
 python3 scripts/encyclopedia.py search "k8s auth" --dry-run
 ```
 
+**Offline behaviour:** once at least one directory is indexed (`encyclopedia.py index .`),
+`local_corpus` serves `code_context` and `repository` directly AND acts as an automatic
+zero-key fallback on `general_search` and `library_docs` whenever no hosted search provider
+is configured (so keyed web searches are never blended with local files). If the local
+corpus is empty and no search keys are configured, `search` exits `78` (`configuration_required`):
+
+```bash
+python3 scripts/encyclopedia.py index .
+python3 scripts/encyclopedia.py search "kubernetes auth middleware"
+```
+
 **Options:**
-- `--sources <list>`: Comma-separated list of sources to query (context7, exa, perplexity, kagi, searxng, codegraph, mcp_git_ingest)
+- `--sources <list>`: Comma-separated list of sources to query (context7, local_corpus, exa, perplexity, kagi, searxng)
 - `--limit <n>`: Maximum results to return (default: 5)
 - `--verbose`: Show query analysis, source routing, fusion breakdown, cache status, and health diagnostics
 - `--dry-run`: Show preprocessing and routing decisions without executing queries
@@ -48,7 +60,7 @@ python3 scripts/encyclopedia.py search "k8s auth" --dry-run
 {
   "status": "success",
   "results": [...],
-  "sources_used": ["context7", "exa", "mcp_git_ingest"],
+  "sources_used": ["context7", "exa", "local_corpus"],
   "degraded": false,
   "degradation": {"missing": [], "errors": []},
   "cached": false
@@ -182,10 +194,10 @@ Encyclopedia classifies queries and routes to appropriate sources:
 
 | Query Type | Primary Sources | Fallback Sources |
 |------------|-----------------|------------------|
-| `library_docs` | context7 | exa, perplexity |
-| `general_search` | exa, perplexity | kagi (flagged), searxng |
-| `code_context` | mcp-git-ingest (requires `repo:` hint) | exa, context7, CodeGraphContext (optional) |
-| `repository` | mcp-git-ingest | exa |
+| `library_docs` | context7 | exa, perplexity, local corpus (offline fallback) |
+| `general_search` | exa, perplexity | kagi (flagged), searxng, local corpus (offline fallback) |
+| `code_context` | local corpus | exa |
+| `repository` | local corpus | — |
 
 **Classification Strategy:**
 1. Explicit type hint: `"doc: React"` or `"code: auth.py"` override routing.
@@ -209,7 +221,6 @@ PERPLEXITY_API_KEY=...    # Perplexity AI search
 CONTEXT7_API_KEY=...      # Higher rate limits for library docs
 KAGI_API_KEY=...          # Kagi search (closed beta)
 SEARXNG_URL=...           # Self-hosted SearXNG instance
-CGCLI_DB_URL=...          # cgcli SurrealDB (default: surrealkv://~/.local/share/cgcli/codegraph)
 ```
 
 ### Feature Flags
@@ -219,7 +230,6 @@ CGCLI_DB_URL=...          # cgcli SurrealDB (default: surrealkv://~/.local/share
 ENCYCLOPEDIA_ENABLE_CONTEXT7=1     # Context7 library docs (default: on)
 ENCYCLOPEDIA_ENABLE_KAGI=0         # Kagi search (default: off)
 ENCYCLOPEDIA_ENABLE_SEARXNG=0      # SearXNG (default: off)
-ENCYCLOPEDIA_ENABLE_CODEGRAPH=0    # SurrealDB code graph (default: off)
 
 # Adaptive features
 ENCYCLOPEDIA_ADAPTIVE_WEIGHTS=0    # Source quality profiling (default: off)
@@ -239,8 +249,6 @@ EXA_CLI=exa-mcp-server        # preferred; avoids collision with system `exa` (t
 KAGI_CLI=kagi                 # kagi search/summarize commands
 PERPLEXITY_CLI=perplexity     # perplexity query command
 SEARXNG_CLI=searxng           # searxng search command
-GIT_INGEST_CLI=mcp-git-ingest # mcp-git-ingest tree/read commands
-CGC_CLI=cgcli                 # cgcli find/analyze commands
 ```
 
 Note: if `exa` on your machine is the `ls` replacement (often at `/usr/bin/exa`), install `exa-mcp-server` and/or set `EXA_CLI=exa-mcp-server`.
@@ -316,7 +324,6 @@ Encyclopedia's 7 inviolable rules are defined in `constitution.md`:
 - `scripts/source_health.py`: Circuit breaker and health registry
 - `scripts/semantic_cache.py`: Embedding similarity cache with LRU eviction
 - `scripts/source_profiler.py`: Rolling window metrics and adaptive weights
-- `scripts/cgcli/`: Vendored code graph client (SurrealDB)
 - `scripts/anime-mori/`: Vendored persistent codebase intelligence (TS+Rust)
 - `constitution.md`: Inviolable rules governing the knowledge substrate
 - `SPEC.md`: Technical specification (design rationale and phase details)

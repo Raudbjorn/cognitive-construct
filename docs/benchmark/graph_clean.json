@@ -1,0 +1,25 @@
+{
+  "claim": {
+    "text": "Rust is appropriate for systems-level workloads",
+    "scope": "particular",
+    "confidence": "probable"
+  },
+  "data": [
+    {
+      "id": "data-1",
+      "text": "Rust releases provide predictable latency with no garbage collector pauses",
+      "source": "encyclopedia",
+      "strength": "strong"
+    }
+  ],
+  "warrant": {
+    "text": "Predictable latency without GC pauses is required by latency-sensitive services",
+    "inference_type": "deductive",
+    "explicit": true
+  },
+  "backing": {
+    "text": "Benchmark suite published by the Rust project",
+    "source": "authority"
+  },
+  "rebuttals": []
+}

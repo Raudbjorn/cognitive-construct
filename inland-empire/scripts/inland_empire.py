@@ -36,15 +36,29 @@ from pathlib import Path
 from typing import Any
 
 
+# Ensure repo root (shared/) and sibling packages are importable
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+_SKILL_ROOT = _SCRIPTS_DIR.parent
+_REPO_ROOT = _SKILL_ROOT.parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+
 # === Constants ===
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 STATE_DIR_ENV = "INLAND_EMPIRE_STATE_DIR"
+DEFAULT_STATE_DIR = Path.home() / ".inland-empire"
 SESSION_FILE = "session_memory.jsonl"
 
-# Voice layer (Layer 2) — Mercury diffusion LLM
-VOICE_BASE_URL = "https://api.inceptionlabs.ai/v1"
-VOICE_MODEL = "mercury-small"
+# Voice layer (Layer 2) — OpenAI-compatible chat completion
+VOICE_BASE_URL_ENV = "INLAND_EMPIRE_VOICE_BASE_URL"
+VOICE_MODEL_ENV = "INLAND_EMPIRE_VOICE_MODEL"
+VOICE_API_KEY_ENV = "INLAND_EMPIRE_VOICE_API_KEY"
+VOICE_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+VOICE_DEFAULT_MODEL = "gpt-4o-mini"
 VOICE_MAX_TOKENS = 150
 VOICE_TEMPERATURE = 1.0
 VOICE_SYSTEM_PROMPT = (
@@ -86,34 +100,35 @@ class SearchDepth(str, Enum):
 
 # === Result Types ===
 
+try:
+    from shared.result import Err, Ok, Result
+except ImportError:
 
-@dataclass(frozen=True, slots=True)
-class Ok[T]:
-    """Success case."""
+    @dataclass(frozen=True, slots=True)
+    class Ok[T]:  # type: ignore[no-redef]
+        """Success case."""
 
-    value: T
+        value: T
 
-    def is_ok(self) -> bool:
-        return True
+        def is_ok(self) -> bool:
+            return True
 
-    def is_err(self) -> bool:
-        return False
+        def is_err(self) -> bool:
+            return False
 
+    @dataclass(frozen=True, slots=True)
+    class Err[E]:  # type: ignore[no-redef]
+        """Error case."""
 
-@dataclass(frozen=True, slots=True)
-class Err[E]:
-    """Error case."""
+        error: E
 
-    error: E
+        def is_ok(self) -> bool:
+            return False
 
-    def is_ok(self) -> bool:
-        return False
+        def is_err(self) -> bool:
+            return True
 
-    def is_err(self) -> bool:
-        return True
-
-
-Result = Ok[Any] | Err[Any]
+    Result = Ok[Any] | Err[Any]  # type: ignore[misc]
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,9 +228,34 @@ class BackendConfig:
     inception_api_key: str | None = None
 
 
+def _load_env_local() -> None:
+    """Load environment variables from inland-empire/.env.local and repo root .env.local."""
+    if os.environ.get("INLAND_EMPIRE_NO_DOTENV", "").strip().lower() in ("1", "true", "yes"):
+        return
+    for env_file in (_SKILL_ROOT / ".env.local", _REPO_ROOT / ".env.local"):
+            try:
+                for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+                    line = raw_line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    key, _, value = line.partition("=")
+                    key = key.strip()
+                    value = value.strip().strip("\"'")
+                    if key and value:
+                        os.environ.setdefault(key, value)
+            except OSError:
+                pass
+
+
 def detect_backends() -> BackendConfig:
-    """Detect available backends from environment."""
-    state_dir = Path(os.environ.get(STATE_DIR_ENV, ".")).resolve()
+    """Detect available backends from environment (after loading .env.local)."""
+    _load_env_local()
+    env_state_dir = os.environ.get(STATE_DIR_ENV)
+    state_dir = (
+        Path(env_state_dir).expanduser().resolve()
+        if env_state_dir
+        else DEFAULT_STATE_DIR.resolve()
+    )
 
     mem0_api_key = os.environ.get("MEM0_API_KEY")
     postgres_url = os.environ.get("POSTGRES_URL")
@@ -223,8 +263,10 @@ def detect_backends() -> BackendConfig:
     if mem0_api_key:
         mem0_mode = "hosted"
 
+    libsql_url = os.environ.get("LIBSQL_URL") or f"file:{state_dir / 'memory-tool.db'}"
+
     return BackendConfig(
-        libsql_url=os.environ.get("LIBSQL_URL"),
+        libsql_url=libsql_url,
         libsql_auth_token=os.environ.get("LIBSQL_AUTH_TOKEN"),
         mem0_api_key=mem0_api_key,
         postgres_url=postgres_url,
@@ -290,21 +332,79 @@ class GraphBackend:
             self._client = None
             return Err(MemoryError(str(e), "INIT_FAILED", "graph"))
 
-    async def store(self, text: str, entity_type: str = "fact") -> Result:
-        """Store text as an entity observation with content-addressable name."""
+    async def store(
+        self,
+        text: str,
+        entity_type: str = "fact",
+        relates_to: str | None = None,
+    ) -> Result:
+        """Store text as an entity observation and link related graph nodes."""
         if not self._client:
             return Err(MemoryError("Not initialized", "NOT_INITIALIZED", "graph"))
 
         try:
             Entity = _import_libsql_module("Entity")
+            Relation = _import_libsql_module("Relation")
             name = f"{entity_type}_{content_hash(text)}"
             entity = Entity(name=name, entity_type=entity_type, observations=[text])
             result = await self._client.create_entities([entity])
             if result.is_err():
                 return Err(MemoryError(result.error.message, result.error.code, "graph"))
-            return Ok({"stored": True, "entity_name": name})
+
+            linked: list[str] = []
+            # Explicit relation if requested
+            if relates_to and relates_to != name:
+                rel_res = await self._client.create_relations(
+                    [Relation(source=name, target=relates_to, relation_type="relates_to")]
+                )
+                if rel_res.is_ok():
+                    linked.append(relates_to)
+            else:
+                # Auto-associate with up to 2 existing entities sharing salient keywords
+                keywords = _extract_surface_keywords(text)[:3]
+                candidate_targets: set[str] = set()
+                for kw in keywords:
+                    sr = await self._client.search_nodes(kw, limit=3)
+                    if sr.is_ok():
+                        for existing in sr.value.entities:
+                            if existing.name != name:
+                                candidate_targets.add(existing.name)
+                if candidate_targets:
+                    rels = [
+                        Relation(source=name, target=target, relation_type="associated_with")
+                        for target in list(candidate_targets)[:2]
+                    ]
+                    rel_res = await self._client.create_relations(rels)
+                    if rel_res.is_ok():
+                        linked.extend(r.target for r in rels)
+
+            return Ok({"stored": True, "entity_name": name, "linked": linked})
         except Exception as e:
             return Err(MemoryError(str(e), "STORE_FAILED", "graph"))
+
+    async def recent(self, limit: int = 25) -> Result:
+        """Fetch recent graph entities for broad semantic association."""
+        if not self._client:
+            return Err(MemoryError("Not initialized", "NOT_INITIALIZED", "graph"))
+
+        try:
+            result = await self._client.get_recent_entities(limit=limit)
+            if result.is_err():
+                return Err(MemoryError(result.error.message, result.error.code, "graph"))
+
+            entries: list[MemoryEntry] = []
+            for entity in result.value:
+                for obs in entity.observations:
+                    entries.append(
+                        MemoryEntry(
+                            summary=obs,
+                            type=entity.entity_type,
+                            metadata={"entity_name": entity.name},
+                        )
+                    )
+            return Ok(entries)
+        except Exception as e:
+            return Err(MemoryError(str(e), "SEARCH_FAILED", "graph"))
 
     async def search(
         self, query: str, limit: int = 10, entity_type: str | None = None
@@ -351,7 +451,7 @@ class GraphBackend:
             failed = 0
 
             for _ in range(50):  # Safety cap
-                result = await self._client.search_nodes(query, limit=batch_limit)
+                result = await self._client.search_nodes(query, limit=batch_limit, strict=True)
                 if result.is_err():
                     return Err(MemoryError(result.error.message, result.error.code, "graph"))
 
@@ -712,21 +812,56 @@ class SessionBackend:
 
 
 class VoiceLayer:
-    """Associative voice synthesis via Mercury diffusion LLM.
+    """Associative voice synthesis via an OpenAI-compatible chat completion.
 
     Generates an oblique, impressionistic reading of surfaced associations.
-    Degrades gracefully to None when INCEPTION_API_KEY is not set or the API
-    is unreachable — errors are logged to stderr for debuggability.
+    The endpoint, model, and credential are all environment-driven, so a local
+    Ollama server works as well as a hosted API. Degrades gracefully to None
+    when nothing is configured or the API is unreachable — errors are logged
+    to stderr for debuggability.
     """
 
-    def __init__(self, api_key: str | None) -> None:
-        self._api_key = api_key
-        self._is_available = bool(api_key)
+    def __init__(self, api_key: str | None = None) -> None:
+        ollama_url = os.environ.get("OLLAMA_URL", "").strip()
+        cloud_key = os.environ.get(VOICE_API_KEY_ENV, "").strip() or os.environ.get(
+            "OPENAI_API_KEY", ""
+        ).strip()
+
+        if cloud_key:
+            self._base_url = os.environ.get(VOICE_BASE_URL_ENV, "").strip() or VOICE_DEFAULT_BASE_URL
+            self._model = os.environ.get(VOICE_MODEL_ENV, "").strip() or VOICE_DEFAULT_MODEL
+            self._api_key = api_key or cloud_key
+        elif ollama_url:
+            self._base_url = (
+                os.environ.get(VOICE_BASE_URL_ENV, "").strip()
+                or f"{ollama_url.rstrip('/')}/v1"
+            )
+            self._model = (
+                os.environ.get(VOICE_MODEL_ENV, "").strip()
+                or os.environ.get("OLLAMA_MODEL", "llama3.2")
+            )
+            self._api_key = api_key or "ollama"
+        else:
+            self._base_url = os.environ.get(VOICE_BASE_URL_ENV, "").strip() or VOICE_DEFAULT_BASE_URL
+            self._model = os.environ.get(VOICE_MODEL_ENV, "").strip() or VOICE_DEFAULT_MODEL
+            self._api_key = api_key or ""
+
+        self._is_available = bool(self._api_key)
 
     @property
     def available(self) -> bool:
         """Whether the voice layer is configured and available."""
         return self._is_available
+
+    @property
+    def model(self) -> str:
+        """The model identifier the voice layer will request."""
+        return self._model
+
+    @property
+    def base_url(self) -> str:
+        """The API base URL the voice layer will call."""
+        return self._base_url
 
     async def generate(
         self, associations: list[dict[str, Any]], context: str
@@ -746,7 +881,7 @@ class VoiceLayer:
         )
 
         payload = json.dumps({
-            "model": VOICE_MODEL,
+            "model": self._model,
             "messages": [
                 {"role": "system", "content": VOICE_SYSTEM_PROMPT},
                 {"role": "user", "content": user_content},
@@ -757,7 +892,7 @@ class VoiceLayer:
 
         def _call() -> str | None:
             req = urllib.request.Request(
-                f"{VOICE_BASE_URL}/chat/completions",
+                f"{self._base_url}/chat/completions",
                 data=payload,
                 headers={
                     "Authorization": f"Bearer {self._api_key}",
@@ -787,6 +922,108 @@ class VoiceLayer:
             return None
 
 
+# === Local Semantic Ranking & Event Helpers ===
+
+
+def _keyword_overlap_score(text: str, query: str) -> float:
+    """Fallback lexical overlap score in [0, 1] when embeddings are unavailable."""
+    q_tokens = set(_extract_surface_keywords(query))
+    if not q_tokens:
+        return 0.0
+    t_lower = text.lower()
+    if query.lower().strip() in t_lower:
+        return 0.9
+    matches = sum(1 for tok in q_tokens if tok in t_lower)
+    return round(min(0.85, matches / len(q_tokens)), 4)
+
+
+def _embedding_degraded_reasons() -> list[str]:
+    """Return degradation reasons when the static embedding model is unavailable."""
+    try:
+        from shared.embeddings import is_embedding_model_available
+
+        if not is_embedding_model_available():
+            return ["model2vec_unavailable"]
+    except ImportError:
+        return ["model2vec_unavailable"]
+    return []
+
+
+def _rank_memory_entries(entries: list[MemoryEntry], query: str) -> list[MemoryEntry]:
+    """Deduplicate and rank MemoryEntry items by semantic relevance to query.
+
+    Uses Model2Vec (shared.embeddings) when installed; preserves existing
+    backend semantic scores when higher, and falls back to lexical overlap
+    scoring when Model2Vec is unavailable.
+    """
+    if not entries:
+        return []
+
+    # Deduplicate by normalized summary while keeping the entry with highest score
+    unique_map: dict[str, MemoryEntry] = {}
+    for entry in entries:
+        key = entry.summary.strip().lower()
+        existing = unique_map.get(key)
+        if existing is None or (entry.score or 0.0) > (existing.score or 0.0):
+            unique_map[key] = entry
+    unique = list(unique_map.values())
+
+    semantic_scores: dict[int, float] = {}
+    try:
+        from shared.embeddings import rank_by_relevance
+
+        scored = rank_by_relevance(unique, query, key=lambda e: e.summary)
+        if any(s.score > 0.0 for s in scored):
+            id_map = {id(e): idx for idx, e in enumerate(unique)}
+            for si in scored:
+                semantic_scores[id_map[id(si.item)]] = round(max(0.0, si.score), 4)
+    except ImportError:
+        pass
+    except Exception:
+        pass
+
+    ranked: list[MemoryEntry] = []
+    for idx, entry in enumerate(unique):
+        if entry.score is not None:
+            final_score = round(
+                max(entry.score, semantic_scores.get(idx, 0.0)), 4
+            )
+        elif idx in semantic_scores:
+            final_score = semantic_scores[idx]
+        else:
+            final_score = _keyword_overlap_score(entry.summary, query)
+
+        ranked.append(
+            MemoryEntry(
+                summary=entry.summary,
+                type=entry.type,
+                score=final_score,
+                observed_at=entry.observed_at,
+                metadata=entry.metadata,
+            )
+        )
+
+    ranked.sort(key=lambda e: (e.score or 0.0, e.observed_at or ""), reverse=True)
+    return ranked
+
+
+def _emit_memory_event(event_type_name: str, payload: dict[str, Any]) -> None:
+    """Best-effort publish of a memory event to the shared Blackboard StateStore."""
+    try:
+        from shared.events import EventType, create_event
+        from shared.membrane import get_membrane
+        from shared.state_store import publish_event
+
+        event = create_event(
+            event_type=EventType(event_type_name),
+            source_skill="inland-empire",
+            payload=payload,
+        )
+        publish_event(event, membrane=get_membrane("inland-empire"))
+    except Exception:
+        pass
+
+
 # === Unified Orchestrator ===
 
 
@@ -798,7 +1035,7 @@ class InlandEmpire:
         self.graph = GraphBackend(self.config)
         self.semantic = SemanticBackend(self.config)
         self.session = SessionBackend(self.config)
-        self.voice = VoiceLayer(self.config.inception_api_key)
+        self.voice = VoiceLayer()
         self._initialized = False
         self._init_results: dict[str, Result] = {}
 
@@ -837,7 +1074,10 @@ class InlandEmpire:
     # --- remember ---
 
     async def remember(
-        self, text: str, memory_type: MemoryType | None = None
+        self,
+        text: str,
+        memory_type: MemoryType | None = None,
+        relates_to: str | None = None,
     ) -> dict[str, Any]:
         """Store a memory. Auto-classifies type unless overridden."""
         if not text or not text.strip():
@@ -853,14 +1093,21 @@ class InlandEmpire:
 
         if inferred == MemoryType.CONTEXT:
             result = await self.session.store(text)
+            event_name = "memory.context.stored"
         elif inferred == MemoryType.PATTERN:
             if self._semantic_available():
                 result = await self.semantic.store(text)
             else:
                 # Fallback: store pattern in graph with entity_type="pattern"
-                result = await self.graph.store(text, entity_type="pattern")
+                result = await self.graph.store(
+                    text, entity_type="pattern", relates_to=relates_to
+                )
+            event_name = "memory.pattern.stored"
         else:
-            result = await self.graph.store(text, entity_type="fact")
+            result = await self.graph.store(
+                text, entity_type="fact", relates_to=relates_to
+            )
+            event_name = "memory.fact.stored"
 
         if result.is_err():
             return {
@@ -869,14 +1116,19 @@ class InlandEmpire:
                 "error": {"message": result.error.message, "code": result.error.code},
             }
 
-        response: dict[str, Any] = {
+        _emit_memory_event(event_name, {"type": inferred.value, "summary": text[:200]})
+
+        res_payload: dict[str, Any] = {"stored": True, "inferred_type": inferred.value}
+        if isinstance(result.value, dict) and result.value.get("linked"):
+            res_payload["linked"] = result.value["linked"]
+        if memory_type:
+            res_payload["type_override"] = memory_type.value
+
+        return {
             "status": "ok",
             "command": "remember",
-            "result": {"stored": True, "inferred_type": inferred.value},
+            "result": res_payload,
         }
-        if memory_type:
-            response["result"]["type_override"] = memory_type.value
-        return response
 
     # --- consult ---
 
@@ -886,7 +1138,7 @@ class InlandEmpire:
         depth: SearchDepth = SearchDepth.SHALLOW,
         memory_type: MemoryType | None = None,
     ) -> dict[str, Any]:
-        """Actively search stored memories."""
+        """Actively search stored memories in parallel and rank by relevance."""
         if not query or not query.strip():
             return {
                 "status": "error",
@@ -897,7 +1149,6 @@ class InlandEmpire:
         await self._ensure_init()
 
         limit = 5 if depth == SearchDepth.SHALLOW else 20
-        all_entries: list[MemoryEntry] = []
         partial = False
 
         async def _query_backend(coro: Any) -> list[MemoryEntry]:
@@ -911,11 +1162,13 @@ class InlandEmpire:
                 partial = True
             return []
 
+        tasks: list[Any] = []
+
         # Query facts from graph
         if memory_type is None or memory_type == MemoryType.FACT:
             if self._backend_ok("graph"):
-                all_entries.extend(
-                    await _query_backend(
+                tasks.append(
+                    _query_backend(
                         self.graph.search(query, limit=limit, entity_type="fact")
                     )
                 )
@@ -925,12 +1178,10 @@ class InlandEmpire:
         # Query patterns from semantic (or graph fallback)
         if memory_type is None or memory_type == MemoryType.PATTERN:
             if self._semantic_available():
-                all_entries.extend(
-                    await _query_backend(self.semantic.search(query, limit=limit))
-                )
+                tasks.append(_query_backend(self.semantic.search(query, limit=limit)))
             elif self._backend_ok("graph"):
-                all_entries.extend(
-                    await _query_backend(
+                tasks.append(
+                    _query_backend(
                         self.graph.search(query, limit=limit, entity_type="pattern")
                     )
                 )
@@ -940,11 +1191,21 @@ class InlandEmpire:
         # Query context from session
         if memory_type is None or memory_type == MemoryType.CONTEXT:
             if self._backend_ok("session"):
-                all_entries.extend(
-                    await _query_backend(self.session.search(query, limit=limit))
-                )
+                tasks.append(_query_backend(self.session.search(query, limit=limit)))
             elif self._backend_failed("session"):
                 partial = True
+
+        all_entries: list[MemoryEntry] = []
+        if tasks:
+            batches = await asyncio.gather(*tasks)
+            for batch in batches:
+                all_entries.extend(batch)
+
+        ranked_entries = _rank_memory_entries(all_entries, query)
+
+        degraded_reasons = _embedding_degraded_reasons()
+        if degraded_reasons:
+            partial = True
 
         results = [
             {
@@ -953,8 +1214,10 @@ class InlandEmpire:
                 "score": e.score,
                 "observed_at": e.observed_at,
             }
-            for e in all_entries
+            for e in ranked_entries
         ]
+
+        _emit_memory_event("memory.consulted", {"query": query[:200], "result_count": len(results)})
 
         return {
             "status": "ok",
@@ -964,9 +1227,9 @@ class InlandEmpire:
                 "depth": depth.value,
                 "results": results,
                 "partial": partial,
+                "degraded_reasons": degraded_reasons,
             },
         }
-
     # --- surface ---
 
     async def surface(
@@ -976,10 +1239,9 @@ class InlandEmpire:
 
         Unlike consult (which searches for specific terms), surface casts a
         wide net looking for anything tangentially relevant to the current
-        context. This is the "gut feeling" command.
-
-        When voice_enabled is True and INCEPTION_API_KEY is set, generates
-        an associative voice reading via Mercury diffusion LLM.
+        context — combining keyword fan-out, recent memories, and local
+        semantic ranking (Model2Vec) so associative leaps work even without
+        external Mem0 credentials.
         """
         if not context or not context.strip():
             return {
@@ -1004,10 +1266,7 @@ class InlandEmpire:
                 partial = True
             return []
 
-        # Extract keywords and build all backend queries across all keywords,
-        # then run them in a single asyncio.gather for full parallelism.
         keywords = _extract_surface_keywords(context)
-        seen: set[str] = set()
         tasks: list[Any] = []
 
         for keyword in keywords:
@@ -1018,38 +1277,43 @@ class InlandEmpire:
             if self._backend_ok("session"):
                 tasks.append(_query(self.session.search(keyword, limit=10)))
 
+        # Also pull recent graph & session entries so semantic ranking can surface
+        # conceptually related memories that don't share literal keywords.
+        if self._backend_ok("graph"):
+            tasks.append(_query(self.graph.recent(limit=25)))
+        if self._backend_ok("session"):
+            tasks.append(_query(self.session.all_entries(limit=25)))
+
         if tasks:
             batch_results = await asyncio.gather(*tasks)
             for entries in batch_results:
-                for entry in entries:
-                    if entry.summary not in seen:
-                        seen.add(entry.summary)
-                        all_entries.append(entry)
+                all_entries.extend(entries)
 
-        # Tag relevance based on score (semantic) or position (others)
+        # Rank semantically (or by lexical overlap fallback) and filter pure noise
+        ranked = _rank_memory_entries(all_entries, context)
+        filtered = [e for e in ranked if (e.score or 0.0) >= 0.15][:20]
+
+        # Semantic ranking degrades to lexical overlap when the static
+        # embedding model is unavailable — make that visible, never silent.
+        degraded_reasons = _embedding_degraded_reasons()
+        if degraded_reasons:
+            partial = True
         associations = []
-        for i, entry in enumerate(all_entries):
-            if entry.score is not None:
-                if entry.score > 0.7:
-                    relevance = "high"
-                elif entry.score > 0.4:
-                    relevance = "medium"
-                else:
-                    relevance = "low"
+        for entry in filtered:
+            score = entry.score or 0.0
+            if score >= 0.65:
+                relevance = "high"
+            elif score >= 0.35:
+                relevance = "medium"
             else:
-                # Position-based heuristic for backends without scoring
-                if i < 3:
-                    relevance = "high"
-                elif i < 10:
-                    relevance = "medium"
-                else:
-                    relevance = "low"
+                relevance = "low"
 
             associations.append(
                 {
                     "summary": entry.summary,
                     "type": entry.type,
                     "relevance": relevance,
+                    "score": score,
                     "observed_at": entry.observed_at,
                 }
             )
@@ -1067,6 +1331,7 @@ class InlandEmpire:
                 "associations": associations,
                 "voice": voice,
                 "partial": partial,
+                "degraded_reasons": degraded_reasons,
             },
         }
 
@@ -1294,13 +1559,15 @@ class InlandEmpire:
         if self.voice.available:
             backends["voice"] = {
                 "status": "available",
-                "model": VOICE_MODEL,
-                "provider": "inception",
+                "model": self.voice.model,
+                "provider": self.voice.base_url,
             }
         else:
             backends["voice"] = {
                 "status": "disabled",
-                "reason": "INCEPTION_API_KEY not set",
+                "reason": (
+                    f"{VOICE_API_KEY_ENV} / OPENAI_API_KEY / OLLAMA_URL not set"
+                ),
             }
 
         return {
@@ -1339,6 +1606,11 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Override auto-classification",
     )
+    rem.add_argument(
+        "--relates-to",
+        default=None,
+        help="Optional existing entity name to link in the memory graph",
+    )
 
     # consult
     con = sub.add_parser("consult", help="Actively search stored memories")
@@ -1364,7 +1636,7 @@ def parse_args() -> argparse.Namespace:
     sur.add_argument(
         "--no-voice",
         action="store_true",
-        help="Disable voice layer (skip Mercury diffusion call)",
+        help="Disable voice layer (skip the associative reading call)",
     )
 
     # forget
@@ -1416,7 +1688,9 @@ async def main() -> int:
         match args.command:
             case "remember":
                 memory_type = MemoryType(args.type) if args.type else None
-                result = await empire.remember(args.text, memory_type)
+                result = await empire.remember(
+                    args.text, memory_type, relates_to=args.relates_to
+                )
 
             case "consult":
                 depth = SearchDepth(args.depth)

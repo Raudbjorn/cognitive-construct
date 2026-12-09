@@ -9,10 +9,9 @@ Encyclopedia aggregates multiple information sources into a unified interface:
 - **Context7** - Library documentation lookup
 - **Exa** - Web and code search
 - **Perplexity** - AI-powered search
-- **mcp-git-ingest** - Repository analysis
+- **local corpus** - Offline SQLite FTS5 index of local repositories (no keys required)
 - **Kagi** - High-quality web search (optional)
 - **SearXNG** - Meta search engine (optional)
-- **CodeGraphContext** - Code graph analysis (optional)
 
 The skill automatically routes queries to the most appropriate source, merges results, deduplicates using semantic similarity, and ranks by relevance.
 
@@ -71,15 +70,11 @@ PERPLEXITY_API_KEY=...    # Perplexity AI search
 CONTEXT7_API_KEY=...      # Higher rate limits for Context7
 KAGI_API_KEY=...          # Kagi search
 SEARXNG_URL=...           # Self-hosted SearXNG instance
-NEO4J_URI=...             # CodeGraphContext
-NEO4J_USERNAME=...
-NEO4J_PASSWORD=...
 
 # Feature flags
 ENCYCLOPEDIA_ENABLE_CONTEXT7=true
 ENCYCLOPEDIA_ENABLE_KAGI=false
 ENCYCLOPEDIA_ENABLE_SEARXNG=false
-ENCYCLOPEDIA_ENABLE_CODEGRAPH=false
 ```
 
 ### Source Routing
@@ -88,7 +83,7 @@ ENCYCLOPEDIA_ENABLE_CODEGRAPH=false
 |------------|-----------------|----------|
 | `library_docs` | context7 | exa |
 | `general_search` | exa, perplexity | kagi, searxng |
-| `code_context` | mcp_git_ingest | exa, codegraph |
+| `code_context` | local_corpus | exa |
 
 **Query Classification:**
 1. Explicit hints: `doc:`, `code:`, `web:` prefixes
@@ -143,8 +138,6 @@ encyclopedia/
     ├── perplexity/       # Perplexity client
     ├── kagiclient/       # Kagi client
     ├── searxng/          # SearXNG client
-    ├── gitingest/        # Git ingest client
-    ├── cgcli/            # Code graph client (SurrealDB)
     └── anime-mori/       # Persistent codebase intelligence (TS+Rust)
 ```
 

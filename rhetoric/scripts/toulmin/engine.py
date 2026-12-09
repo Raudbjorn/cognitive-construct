@@ -113,6 +113,9 @@ class RhetoricEngine:
     model: str = "mercury-2"
     audience: AudienceModel = field(default_factory=AudienceModel)
     enable_bridge: bool = True
+    bridge_api_base: str | None = None
+    bridge_api_key: str | None = None
+    bridge_model: str | None = None
 
     async def plan(
         self,
@@ -164,7 +167,11 @@ class RhetoricEngine:
             and iterations < MAX_REMEDIATION_ITERATIONS
         ):
             logger.info("Step 2.%d: Attempting remediation (iteration %d)", iterations + 1, iterations + 1)
-            graph = _apply_remediations(graph, validation)
+            remediated = _apply_remediations(graph, validation)
+            if remediated == graph:
+                # No mechanical remediation applied; don't re-validate unchanged graph
+                break
+            graph = remediated
             validation = validate(
                 graph,
                 known_contradictions=known_contradictions,
@@ -179,17 +186,20 @@ class RhetoricEngine:
 
         # Step 5: Analogy bridge (optional, only for valid/flagged arguments)
         analogy: Analogy | None = None
+        eff_bridge_key = self.bridge_api_key if self.bridge_api_key is not None else self.api_key
+        eff_bridge_base = self.bridge_api_base or self.api_base
+        eff_bridge_model = self.bridge_model or self.model
         if (
             self.enable_bridge
-            and self.api_key
+            and eff_bridge_key
             and validation.status != ValidationStatus.INVALID
         ):
-            logger.info("Step 4: Generating structural analogy via Mercury")
+            logger.info("Step 4: Generating structural analogy")
             bridge_result = await generate_analogy(
                 graph,
-                api_base=self.api_base,
-                api_key=self.api_key,
-                model=self.model,
+                api_base=eff_bridge_base,
+                api_key=eff_bridge_key,
+                model=eff_bridge_model,
             )
             if isinstance(bridge_result, Analogy):
                 if bridge_result.structural_match:
@@ -207,6 +217,26 @@ class RhetoricEngine:
             analogy=analogy,
             iterations=iterations,
         )
+
+        # Best-effort Blackboard event emission
+        try:
+            from shared.events import EventType, create_event
+            from shared.membrane import get_membrane
+            from shared.state_store import publish_event
+
+            event = create_event(
+                event_type=EventType.RHETORIC_DECISION_MADE,
+                source_skill="rhetoric",
+                payload={
+                    "claim": graph.claim.text[:200],
+                    "status": validation.status.value,
+                    "strategy": strategy.value,
+                    "critical_flags": len(validation.critical_flags),
+                },
+            )
+            publish_event(event, membrane=get_membrane("rhetoric"))
+        except Exception:
+            pass
 
         logger.info(
             "Rhetoric plan complete: status=%s strategy=%s iterations=%d",

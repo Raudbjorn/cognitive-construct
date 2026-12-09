@@ -24,6 +24,7 @@ metadata:
 ---
 
 # Inland Empire
+<img src="../docs/assets/designs/pale-circuit-inland-empire.png" alt="Inland Empire — Pale Circuit Software box art" width="260" />
 
 > "This is your gut feeling. The raw data of the soul. When logic fails, consult the Empire."
 
@@ -112,12 +113,13 @@ python3 scripts/inland_empire.py consult "user preferences" --depth deep
         "observed_at": null
       }
     ],
-    "partial": false
+    "partial": false,
+    "degraded_reasons": []
   }
 }
 ```
 
-The `partial` flag indicates whether any backend timed out or was unavailable. When `true`, results may be incomplete.
+The `partial` flag is `true` whenever a backend timed out/was unavailable **or** ranking degraded (listed in `degraded_reasons`). Specifically, when `degraded_reasons` contains only `["model2vec_unavailable"]`, all local backends succeeded and results are complete — only semantic re-ranking degraded to lexical overlap.
 
 Consult results are **evidence** — evaluate them the way you'd evaluate search results. Check relevance, check recency, use or discard.
 
@@ -203,7 +205,7 @@ python3 scripts/inland_empire.py stats
       "graph": {"status": "available", "mode": "local"},
       "semantic": {"status": "available", "mode": "hosted"},
       "session": {"status": "available", "entries": 42},
-      "voice": {"status": "available", "model": "mercury-small", "provider": "inception"}
+      "voice": {"status": "available", "model": "gpt-4o-mini", "provider": "https://api.openai.com/v1"}
     }
   }
 }
@@ -284,4 +286,4 @@ All commands return JSON with `"status": "ok"` or `"status": "error"`:
 }
 ```
 
-Backend failures are isolated — if one backend fails, others still return results. The `partial` flag in responses indicates incomplete results.
+Backend failures are isolated — if one backend fails, others still return results. The `partial` flag is `true` when a backend fails/times out or when `degraded_reasons` is non-empty (e.g. `["model2vec_unavailable"]` means ranking degraded to lexical overlap, not that stored results are missing).

@@ -18,70 +18,209 @@ import logging
 import os
 import sys
 
-from toulmin.engine import EngineError, RhetoricEngine, RhetoricPlan
-from toulmin.models import (
+from pathlib import Path
+from typing import Any, NoReturn
+
+# Ensure both rhetoric/scripts (for `toulmin.*` when invoked directly as a
+# script) and repo root (for optional `shared.*` imports) are on sys.path.
+_SCRIPTS_DIR = Path(__file__).resolve().parent.parent
+_REPO_ROOT = _SCRIPTS_DIR.parent.parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from toulmin.decompose import resolve_provider  # noqa: E402
+from toulmin.engine import EngineError, RhetoricEngine, RhetoricPlan  # noqa: E402
+from toulmin.models import (  # noqa: E402
     ArgumentGraph,
+    AudienceModel,
+    AudiencePosition,
     Backing,
     BackingSource,
     Claim,
     ClaimScope,
     Confidence,
+    ConversationSignals,
     DataSource,
     DataStrength,
     Datum,
+    EpistemicState,
     InferenceType,
+    KnowledgeLevel,
     Qualifier,
     Rebuttal,
     RebuttalSeverity,
     Warrant,
 )
-from toulmin.validate import validate
+from toulmin.validate import validate  # noqa: E402
+
+_EX_CONFIG = 78
+
+
+def _emit_error(
+    command: str,
+    code: int,
+    message: str,
+    *,
+    extra: dict[str, Any] | None = None,
+) -> NoReturn:
+    """Emit a uniform JSON error payload on stdout and exit with `code`.
+
+    Matches the cross-skill error contract used by volition, encyclopedia, and
+    shared.config_check (JSON on stdout, exit code matching payload `code`).
+    """
+    payload: dict[str, Any] = {
+        "status": "error",
+        "command": command,
+        "code": code,
+        "message": message,
+    }
+    if extra:
+        payload.update(extra)
+    print(json.dumps(payload, indent=2))
+    sys.exit(code)
+
+def _build_audience_from_args(args: argparse.Namespace) -> AudienceModel:
+    """Build an AudienceModel from CLI arguments."""
+    pos_raw = getattr(args, "audience_position", "unknown") or "unknown"
+    kl_raw = getattr(args, "knowledge_level", "unknown") or "unknown"
+    return AudienceModel(
+        epistemic=EpistemicState(
+            position=AudiencePosition(pos_raw),
+            knowledge_level=KnowledgeLevel(kl_raw),
+        ),
+        signals=ConversationSignals(
+            pushbacks=getattr(args, "pushbacks", 0) or 0,
+            agreements=getattr(args, "agreements", 0) or 0,
+            questions_asked=getattr(args, "questions", 0) or 0,
+        ),
+    )
+
+
+def _plan_to_dict(plan: RhetoricPlan, provider_name: str) -> dict[str, object]:
+    """Serialize a RhetoricPlan into the Cognitive Construct JSON contract."""
+    return {
+        "status": "success",
+        "command": "plan",
+        "provider": provider_name,
+        "result": {
+            "is_sound": plan.is_sound,
+            "iterations": plan.iterations,
+            "strategy": plan.strategy.value,
+            "strategy_description": plan.strategy_description,
+            "graph": plan.graph.model_dump(mode="json"),
+            "validation": plan.validation.model_dump(mode="json"),
+            "analogy": plan.analogy.model_dump(mode="json") if plan.analogy else None,
+        },
+    }
 
 
 async def run_plan(args: argparse.Namespace) -> None:
     """Run the full Toulmin pipeline: decompose → validate → strategize → bridge."""
-    api_key = os.environ.get("INCEPTION_API_KEY", "")
-    if not api_key:
-        print("ERROR: INCEPTION_API_KEY environment variable not set", file=sys.stderr)
-        print("  Set it with: export INCEPTION_API_KEY='your-key-here'", file=sys.stderr)
-        sys.exit(1)
+    as_json = bool(getattr(args, "json", False))
+    provider_cfg = resolve_provider(
+        provider=getattr(args, "provider", None),
+        model_override=getattr(args, "model", None),
+    )
+    if provider_cfg is None:
+        msg = (
+            "No LLM provider configured. Set one of: "
+            "OPENAI_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY, OLLAMA_URL, or INCEPTION_API_KEY."
+        )
+        _emit_error(
+            "plan",
+            _EX_CONFIG,
+            msg,
+            extra={
+                "error": "configuration_required",
+                "skill": "rhetoric",
+                "missing": [
+                    "(need at least one of: OPENAI_API_KEY, OPENROUTER_API_KEY, "
+                    "DEEPSEEK_API_KEY, OLLAMA_URL, INCEPTION_API_KEY)"
+                ],
+                "setup_command": "uv run scripts/setup.py --get-keys rhetoric",
+            },
+        )
+    # Prefer Mercury for analogy bridge when INCEPTION_API_KEY is available
+    bridge_cfg = resolve_provider(provider="inception") or provider_cfg
 
     engine = RhetoricEngine(
-        api_key=api_key,
+        api_base=provider_cfg.api_base,
+        api_key=provider_cfg.api_key,
+        model=provider_cfg.model,
+        audience=_build_audience_from_args(args),
         enable_bridge=not args.no_bridge,
+        bridge_api_base=bridge_cfg.api_base,
+        bridge_api_key=bridge_cfg.api_key,
+        bridge_model=bridge_cfg.model,
     )
 
-    contradictions: list[str] = args.contradict or []
+    contradictions: list[str] = list(args.contradict or [])
+    support: list[str] = list(getattr(args, "support", None) or [])
+
+    if getattr(args, "auto_crossref", False):
+        try:
+            from shared.synergies import rhetoric_request_context
+
+            ctx = rhetoric_request_context(args.intent)
+            if ctx and ctx.results:
+                for item in ctx.results:
+                    snippet = item.get("content") or item.get("title") or ""
+                    if snippet:
+                        support.append(str(snippet)[:240])
+        except Exception:
+            pass
 
     result = await engine.plan(
         args.intent,
         known_contradictions=contradictions if contradictions else None,
+        known_support=support if support else None,
     )
 
     if isinstance(result, EngineError):
-        print(f"\n❌ Pipeline failed at stage: {result.stage}")
-        print(f"   {result.message}")
-        if result.details:
-            print(f"   Details: {result.details[:200]}")
-        sys.exit(2)
-
-    print_plan(result)
+        _emit_error(
+            "plan",
+            2,
+            result.message,
+            extra={
+                "stage": result.stage,
+                "details": result.details[:200] if result.details else None,
+            },
+        )
+    if as_json:
+        print(json.dumps(_plan_to_dict(result, provider_cfg.name), indent=2))
+    else:
+        print_plan(result)
 
 
 def run_validate(args: argparse.Namespace) -> None:
     """Validate a Toulmin argument graph from a JSON file."""
+    as_json = bool(getattr(args, "json", False))
     try:
         with open(args.file) as f:
             data = json.load(f)
         graph = ArgumentGraph.model_validate(data)
     except FileNotFoundError:
-        print(f"ERROR: File not found: {args.file}", file=sys.stderr)
-        sys.exit(1)
+        _emit_error("validate", 2, f"File not found: {args.file}")
     except (json.JSONDecodeError, Exception) as e:
-        print(f"ERROR: Invalid graph file: {e}", file=sys.stderr)
-        sys.exit(1)
+        _emit_error("validate", 1, f"Invalid graph file: {e}")
+    contradictions = list(getattr(args, "contradict", None) or [])
+    result = validate(graph, known_contradictions=contradictions or None)
 
-    result = validate(graph)
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "status": "success",
+                    "command": "validate",
+                    "result": result.model_dump(mode="json"),
+                },
+                indent=2,
+            )
+        )
+        return
+
     print(f"\nValidation: {result.status.value}")
     print(f"Flags: {len(result.flags)} ({len(result.critical_flags)} critical)\n")
 
@@ -93,14 +232,27 @@ def run_validate(args: argparse.Namespace) -> None:
         print(f"    → {flag.remediation}\n")
 
 
-def run_demo() -> None:
+def run_demo(as_json: bool = False) -> None:
     """Run built-in demonstration cases showing the engine catching bad arguments."""
+    cases = build_demo_cases()
+    if as_json:
+        out = []
+        for name, graph, contradictions, description in cases:
+            res = validate(graph, known_contradictions=contradictions)
+            out.append(
+                {
+                    "case": name,
+                    "description": description,
+                    "validation": res.model_dump(mode="json"),
+                }
+            )
+        print(json.dumps({"status": "success", "command": "demo", "results": out}, indent=2))
+        return
+
     print("=" * 70)
     print("RHETORIC ENGINE — DEMONSTRATION")
     print("Formal verification of informal discourse")
     print("=" * 70)
-
-    cases = build_demo_cases()
 
     for i, (name, graph, contradictions, description) in enumerate(cases, 1):
         print(f"\n{'─' * 70}")
@@ -378,11 +530,15 @@ if __name__ == "__main__":
     plan_cmd.add_argument("intent", help="The argument to analyze")
     plan_cmd.add_argument("--no-bridge", action="store_true", help="Skip analogy bridge")
     plan_cmd.add_argument("--contradict", nargs="*", default=[], help="Known contradicting evidence")
+    plan_cmd.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
     val_cmd = sub.add_parser("validate", help="Validate a Toulmin graph from JSON file")
     val_cmd.add_argument("file", help="Path to JSON file containing an ArgumentGraph")
+    val_cmd.add_argument("--contradict", nargs="*", default=[], help="Known contradicting evidence")
+    val_cmd.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
-    sub.add_parser("demo", help="Run demo with built-in test cases (no API needed)")
+    demo_cmd = sub.add_parser("demo", help="Run demo with built-in test cases (no API needed)")
+    demo_cmd.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
     args = parser.parse_args()
 
@@ -396,7 +552,7 @@ if __name__ == "__main__":
     elif args.command == "validate":
         run_validate(args)
     elif args.command == "demo":
-        run_demo()
+        run_demo(as_json=args.json)
     else:
         parser.print_help()
         sys.exit(1)

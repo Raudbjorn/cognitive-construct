@@ -33,8 +33,10 @@ def select_strategy(audience: AudienceModel) -> DeliveryStrategy:
             return DeliveryStrategy.PROLEPTIC
         return DeliveryStrategy.CONCESSIVE
 
-    # Novice → scaffold prerequisite knowledge first
+    # Novice asking questions -> Socratic guided inquiry; otherwise scaffolded
     if knowledge == KnowledgeLevel.NOVICE:
+        if audience.signals.questions_asked >= 2:
+            return DeliveryStrategy.SOCRATIC
         return DeliveryStrategy.SCAFFOLDED
 
     # Unknown → ask questions to establish common ground

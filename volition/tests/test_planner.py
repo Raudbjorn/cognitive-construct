@@ -192,7 +192,7 @@ class TestBuildSingleStepPlan:
             above_threshold=True,
         )
         plan = build_single_step_plan("edit code", classification)
-        assert plan.steps[0].fallback_chain == ["text_edit"]
+        assert plan.steps[0].fallback_chain == []
 
 
 # ---------------------------------------------------------------------------

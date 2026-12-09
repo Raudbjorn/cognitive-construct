@@ -6,27 +6,27 @@
   },
   "metadata": {
     "description": "Cognitive Construct - A modular AI enhancement system comprising four skills for knowledge, reasoning, memory, and agency.",
-    "version": "2.0.0"
+    "version": "2.1.0"
   },
   "plugins": [
     {
       "name": "encyclopedia",
-      "description": "Knowledge retrieval from multiple sources. Search docs, web, and code with intelligent routing via Context7, Exa, Perplexity, and Kagi.",
+      "description": "Knowledge retrieval across Context7, Exa, Perplexity, Kagi, SearXNG, and an offline local corpus with query preprocessing, RRF fusion, persistent circuit breakers, and semantic caching.",
       "source": "./encyclopedia"
     },
     {
       "name": "inland-empire",
-      "description": "Subconscious memory layer. Stores facts, patterns, and context across sessions. Retrieves via direct search (consult) or associative intuition (surface). Commands: remember, consult, surface, forget, stats.",
+      "description": "Subconscious memory layer. Stores facts, patterns, and context across sessions with local SQLite/LibSQL graph relations, Model2Vec semantic surfacing, and optional Mercury voice synthesis.",
       "source": "./inland-empire"
     },
     {
       "name": "rhetoric",
-      "description": "Structured reasoning and deliberation. Record thoughts with revision tracking, orchestrate multi-model debate, review thinking patterns and detect cognitive biases.",
+      "description": "Toulmin argumentation engine (v5.0). Decomposes arguments with any OpenAI-compatible LLM, runs four deterministic symbolic validation passes, selects audience-calibrated delivery strategies, and generates structural analogies.",
       "source": "./rhetoric"
     },
     {
       "name": "volition",
-      "description": "Agency and execution. Edit code semantically via LSP, invoke LLMs across providers, search the web, and query security services.",
+      "description": "Executive agency (v6.0). Classifies intent with confidence gating, builds multi-step DAG action plans, runs four-pass pre-flight validation, locates code symbols via AST, consults LLMs, searches the web, and gates security queries.",
       "source": "./volition"
     }
   ]

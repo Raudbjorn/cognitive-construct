@@ -1,15 +1,18 @@
 # Cognitive Construct
+![Pale Circuit Software — the four skills](docs/assets/designs/pale-circuit-boxes.png)
 
-Four cognitive skills that extend Claude with knowledge retrieval, persistent memory, structured reasoning, and agency.
+*Visual identity: [all five design directions](docs/designs.md) — Pale Circuit Software (primary), plus portraits and three alternative packaging sets.*
+
+Four cognitive skills that extend Claude with knowledge retrieval, persistent subconscious memory, symbolic argumentation, and executive agency — unified by a persistent SQLite WAL state store (`~/.cognitive-construct/state.db`) and lightweight local Model2Vec embeddings.
 
 ## Skills
 
-| Skill | Description |
-|-------|-------------|
-| [**Encyclopedia**](encyclopedia/) | Knowledge retrieval from multiple sources with intelligent routing |
-| [**Inland Empire**](inland-empire/) | Unified memory substrate for persistent context across sessions |
-| [**Rhetoric**](rhetoric/) | Structured reasoning with thought tracking and multi-model deliberation |
-| [**Volition**](volition/) | Agency and execution with semantic code editing and LLM consultation |
+| Skill | Version | Description |
+|-------|---------|-------------|
+| [**Encyclopedia**](encyclopedia/) | v3.0 | Multi-source knowledge retrieval with QueryPipeline, RRF fusion, persistent circuit breakers, semantic cache, and source profiling |
+| [**Inland Empire**](inland-empire/) | v2.2 | Unified subconscious memory (LibSQL/SQLite graph with relations, Mem0 cloud, JSONL session) with local semantic `surface` and optional voice synthesis |
+| [**Rhetoric**](rhetoric/) | v5.0 | Toulmin argumentation engine with 4 deterministic symbolic validation passes, audience-calibrated delivery strategies, JSON CLI output, and multi-provider LLM support |
+| [**Volition**](volition/) | v6.0 | Executive agency pipeline with confidence-gated intent classification, DAG planning, 4-pass pre-flight validation, AST symbol location, LLM consultation, and rate-limited Shodan queries |
 
 ## Quick Start
 
@@ -18,11 +21,18 @@ Four cognitive skills that extend Claude with knowledge retrieval, persistent me
 git clone https://github.com/Raudbjorn/cognitive-construct.git
 cd cognitive-construct
 
-# Run setup wizard (configures API keys)
+# Every skill works offline with zero API keys — nothing to configure first.
+# (Optional) configure keys to unlock the external adapters (web search, hosted LLMs):
 uv run scripts/setup.py
+
+# Check what is configured, and what is only optional
+uv run scripts/setup.py --status
 
 # Test API connectivity
 uv run scripts/setup.py --test
+
+# Run unified test suite
+pytest
 ```
 
 ## Architecture
@@ -38,28 +48,32 @@ uv run scripts/setup.py --test
 ┌───▼───┐         ┌─────▼─────┐       ┌─────▼─────┐       ┌─────▼─────┐
 │ 📚    │         │    🧠     │       │    💭     │       │    ⚡     │
 │ Ency- │         │  Inland   │       │ Rhetoric  │       │ Volition  │
-│ clo-  │         │  Empire   │       │           │       │           │
+│ clo-  │         │  Empire   │       │ (Toulmin) │       │           │
 │ pedia │         │           │       │           │       │           │
 └───┬───┘         └─────┬─────┘       └─────┬─────┘       └─────┬─────┘
     │                   │                   │                   │
-Context7            LibSQL Graph      Sequential           Serena LSP
-Exa                 Mem0 Cloud        Thinking             Cross-LLM
-Perplexity          Session JSONL     AI Counsel           Web Search
-Kagi                                  VibeCheck            Shodan
+Context7            LibSQL/SQLite       4-Pass Symbolic     AST Locator
+Exa / Perplexity    Mem0 Cloud          Validation          Cross-LLM
+Kagi / SearXNG      Session JSONL       Audience Strategy   Web Search
+FTS5 Local Corpus   Voice (OpenAI-ok)   Multi-LLM + Bridge  Shodan (gated)
+    │                   │                   │                   │
+    └───────────────────┴─────────┬─────────┴───────────────────┘
+                                  ▼
+           shared/ (Model2Vec · RRF · QueryPipeline · SQLite StateStore)
 ```
 
 ## Configuration
 
-Each skill has its own `.env.local` file. The setup wizard auto-detects existing API keys and helps configure missing ones.
+Each skill supports its own `.env.local` file (with fallback to repo root `.env.local`). The setup wizard auto-detects existing API keys and helps configure missing ones.
 
 ### Key APIs
 
 | Skill | Required | Optional |
 |-------|----------|----------|
-| **Encyclopedia** | Exa or Perplexity | Context7, Kagi, SearXNG |
-| **Inland Empire** | (none) | Mem0, LibSQL remote |
-| **Rhetoric** | 2+ LLM keys | VibeCheck |
-| **Volition** | 1+ LLM key | Shodan |
+| **Encyclopedia** | Exa or Perplexity (for `search`/`lookup`) | Context7, Kagi, SearXNG, local corpus (offline) |
+| **Inland Empire** | (none — local SQLite + JSONL out of the box) | Mem0, LibSQL remote, OpenAI / Ollama (Voice) |
+| **Rhetoric** | (none for `validate`/`demo`; 1 LLM key for `plan`) | OpenAI, OpenRouter, DeepSeek, Ollama, Inception/Mercury |
+| **Volition** | 1+ LLM key (for `act`/`query llm`) | Shodan (`--confirm` required) |
 
 ## Documentation
 
@@ -67,6 +81,7 @@ Each skill has its own `.env.local` file. The setup wizard auto-detects existing
 - [Creating Skills](docs/creating-skills.md) - Build custom skills
 - [MCP Conversion](docs/mcp-skill-conversion.md) - Wrap MCP servers as skills
 - [Design Doc](docs/cognitive-construct-design.md) - Architecture details
+- [Recommended Modern Backends](docs/recommended-backends.md) - Evaluated 2025–2026 ecosystem upgrades
 
 ## Setup Commands
 
@@ -89,7 +104,7 @@ uv run scripts/setup.py --export
 
 ## Requirements
 
-- Python >= 3.10
+- Python >= 3.12
 - [uv](https://github.com/astral-sh/uv) (recommended) or pip
 
 ## License

@@ -1,14 +1,15 @@
 ---
 name: volition
 description: Agency and execution. Edit code semantically, invoke LLMs, search the web, and query security services.
-version: 6.0.0
+version: 7.0.0
 license: MIT
 metadata:
-  phase: 6
+  phase: 7
   dependencies: python>=3.12, httpx, pydantic, model2vec
 ---
 
 # Volition: The Will to Act
+<img src="../docs/assets/designs/pale-circuit-volition.png" alt="Volition — Pale Circuit Software box art" width="260" />
 
 > "Between stimulus and response there is a space. In that space is our power
 > to choose our response. In our response lies our growth and our freedom."
@@ -25,24 +26,28 @@ Volition replaces reactive keyword matching with semantic understanding. When yo
 Every action flows through this pipeline:
 
 ```text
-user prompt → Intent Classifier (embedding + keyword fusion)
+user prompt → Trust-Zone Guard (S1-Evo) + Intent Classifier (RRF) + MuddleBench 2×2
                     |
-           confidence >= threshold?
-              yes /     \ no
-               |          |
-        Plan Builder    Clarification
-        (DAG steps)     Request (top-2)
-               |
-        Pre-flight Validator (4-pass)
-               |
-          all passes OK?
-            yes /    \ no
-             |        flags → user
-        Executor (step by step, with fallbacks)
-             |
-        Outcome Logger (audit + feedback)
-             |
-        result → user
+        [Optional System-2 Toulmin deliberation on low margin / --system2]
+                    |
+        CASEL 6-Mode Consequence Policy (EMA-calibrated p̂_t × ĉ_t × reversibility)
+        ├── clarify / approve / abstain / sandbox_preview → user (+ frame_rejection_options)
+        └── direct / verify
+                    |
+         Plan Builder (DAG steps)
+                    |
+         Pre-flight Validator (6 passes: capability, input, risk, DAG, BDI commitments, PrivacyFlow)
+                    |
+           all passes OK?
+             yes /    \ no
+              |        CRITICAL flags → hard block (Rule 3)
+         Safe-Continuation Executor (effect_id, pre_state_hash, postconditions, taint gate)
+              |── failure on read/reversible → EDGAR RecoveryController (FactLedger + TabuList)
+              |── failure on irreversible    → hard abort (Rule 6)
+              |
+         Intention-vs-Outcome Faithfulness Check + Living iAm.md Self-Model
+              |
+         result → user
 ```
 
 The classifier fuses two signals via Reciprocal Rank Fusion (RRF): embedding similarity (Model2Vec, weighted 0.7) and keyword overlap (weighted 0.3). Historical feedback from prior executions provides a conservative adjustment (+-10%).
@@ -71,9 +76,11 @@ python3 volition.py act "refactor the authentication module for better security"
 
 **Options:**
 - `--handler <name>`: Override automatic routing (`code_edit`, `llm_call`, `web_search`, `security`)
-- `--confirm`: Pre-confirm security actions
+- `--confirm`: Pre-confirm security actions (and commit sandboxed mutations)
 - `--verbose`: Show full classification breakdown with embedding, keyword, and fused scores for all candidates
-- `--dry-run`: Show the action plan and pre-flight result without executing
+- `--dry-run`: Show the action plan, CASEL policy decision, and 6-pass pre-flight result without executing
+- `--system2`: Force offline Rhetoric Toulmin System-2 deliberation on candidate handlers
+- `--no-recovery`: Disable EDGAR bounded recovery (enforce strict Rule 6 abort on any step failure)
 
 ### `edit "<symbol>" "<change>"`
 Perform semantic code edits using LSP-powered tools. Finds symbols by name and applies changes contextually.
@@ -85,6 +92,11 @@ python3 volition.py edit "UserAuth.validate" "add rate limiting check at start"
 **Options:**
 - `--project <path>`: Project root (default: current directory)
 - `--fallback`: Allow text-based editing if LSP unavailable
+- `--replacement "<text>"`: Set the located symbol's docstring to `<text>` and emit a deterministic unified-diff preview. The diff carries absolute line numbers and surrounding context, touches only the docstring, and is **never written to disk** (`"mode": "locate_only"`, `"applied": false`).
+
+```bash
+python3 volition.py edit "StateStore" "add a docstring" --replacement "Persistent local state store"
+```
 
 **Output:**
 ```json
@@ -120,6 +132,28 @@ List available capabilities and their status.
 
 ```bash
 python3 volition.py capabilities
+```
+
+### `commit <add|list|revoke|fulfill>`
+Manage persistent Bratman-style BDI commitments stored in SQLite WAL that filter and constrain downstream plans during Pre-flight Pass 5.
+
+```bash
+# Constrain edits to auth/ and forbid external network calls
+python3 volition.py commit add "Only edit auth module" --allow-scope auth --no-network
+
+# Inspect active commitments
+python3 volition.py commit list
+
+# Revoke or fulfill a commitment by ID
+python3 volition.py commit revoke cmt-a1b2c3d4
+python3 volition.py commit fulfill cmt-a1b2c3d4
+```
+
+### `self-model`
+Inspect or refresh Volition's evidence-backed `iAm.md` self-model (and `iAm.json` mirror) derived strictly from `StateStore` telemetry and live capability probes.
+
+```bash
+python3 volition.py self-model --refresh --json
 ```
 
 **Output:**
@@ -168,25 +202,23 @@ Steps execute in topological order. Output from earlier steps flows as input to 
 
 ## Pre-flight Validation
 
-Before any plan executes, four validation passes run:
+Before any plan executes, six validation passes run:
 
 | Pass | Detects |
 |------|---------|
-| Capability check | Handler unavailable, missing API keys, disabled feature flags |
-| Input validation | Malformed inputs, missing fields, invalid step references |
-| Risk assessment | Unconfirmed security actions, high-risk steps without safeguards |
-| Dependency check | Circular dependencies, unreachable steps, broken references |
+| 1. Capability check | Handler unavailable, missing API keys, disabled feature flags |
+| 2. Input validation | Malformed inputs, missing fields, invalid step references |
+| 3. Risk assessment | Unconfirmed security actions, high-risk steps without safeguards |
+| 4. Dependency check | Circular dependencies, unreachable steps, broken references |
+| 5. Commitment coherence | Steps violating active Bratman BDI commitments (`scope_allow`, `scope_deny`, `forbidden_handlers`, `--no-network`) |
+| 6. Information flow | Sensitive data (`api_key_or_token`, `private_key_block`, `.env`/credentials, `sensitivity: secret`) flowing directly or via DAG dependencies to external sinks |
 
 If any pass produces a CRITICAL flag, the plan is blocked and the flags are returned to the user. Volition does not auto-remediate CRITICAL flags (Constitution Rule 3).
 
-## Fallback Chains
+## Recovery & Safe Continuation
 
-When a handler fails, Volition attempts fallbacks before giving up:
-
-- `code_edit` falls back to `text_edit`
-- Other handlers have no fallbacks (failure is reported immediately)
-
-If all fallbacks are exhausted, Volition stops executing any remaining steps in the plan; previously completed steps are not rolled back (Constitution Rule 6).
+- **Safe Continuation**: Every step receives a deterministic `effect_id` persisted in SQLite (`step_executions`) for idempotent replay, optional `expected_pre_hash` optimistic concurrency (`STALE_STATE_CONFLICT`), and deterministic postcondition/taint verification (`corrupted`, `stale`, `fabricated_success`, Python `ast.parse` syntax verification, non-empty search results).
+- **EDGAR Bounded Recovery**: On `read`/`reversible` step failures (when `recovery_budget > 0`), `RecoveryController` preserves verified facts in `fact_ledger`, blocks duplicate failing invocations via `TabuList`, and chooses among guided continuation, dependency-scoped rollback, clean restart, or reflective restart. `irreversible` handlers (`security`) and `STALE_STATE_CONFLICT` errors ALWAYS hard-abort (Constitution Rule 6).
 
 ## Security Constraints (R.22-R.23)
 
@@ -241,6 +273,7 @@ VOLITION_CONFIDENCE_THRESHOLD=0.65   # Classification confidence gate
 VOLITION_EMBEDDING_WEIGHT=0.7        # Weight for embedding signal in RRF
 VOLITION_KEYWORD_WEIGHT=0.3          # Weight for keyword signal in RRF
 VOLITION_LEARNING_RATE=0.2           # Feedback adjustment sensitivity
+VOLITION_MINE_SKILLS=0               # Set to 1 to mine sibling */SKILL.md prototypes
 ```
 
 ## Backends
@@ -295,3 +328,5 @@ Seven inviolable rules govern Volition's behavior. See `constitution.md` for ful
 - `~/.volition/audit.log`: General audit trail (JSONL, append-only)
 - `~/.volition/shodan_audit.jsonl`: Shodan-specific audit log with severity metadata
 - `~/.volition/rate_limits.json`: Rate limit state
+- `~/.volition/iAm.md` & `iAm.json` (or `<COGNITIVE_CONSTRUCT_STATE_DIR>/iAm.*`): Evidence-backed capability self-model
+- `~/.cognitive-construct/state.db`: Shared SQLite WAL store (`commitments`, `step_executions`, `fact_ledger`, `feedback_signals`, `events`)

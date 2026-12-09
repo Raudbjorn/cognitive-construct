@@ -12,7 +12,6 @@ FEATURE_FLAGS = {
     # Infrastructure backends
     "MEM0_HOSTED": True,            # Use hosted mem0 API (not self-hosted)
     "MEM0_SELF_HOSTED": False,      # Self-hosted mem0 with PostgreSQL
-    "CODEGRAPH_ENABLED": False,     # Neo4j-based code graph (requires NEO4J_*)
     "SEARXNG_ENABLED": False,       # Self-hosted meta-search (requires SEARXNG_URL)
 
     # Search providers
@@ -46,13 +45,13 @@ FEATURE_FLAGS = {
 def get_flag(name: str, default: bool = False) -> bool:
     """
     Get a feature flag value.
-    Checks environment override first, then falls back to FEATURE_FLAGS.
+    Checks NOCP_FLAG_<NAME> first, then direct <NAME> env override,
+    then falls back to FEATURE_FLAGS.
     """
-    # Environment override: NOCP_FLAG_<NAME>=1 or NOCP_FLAG_<NAME>=0
-    env_key = f"NOCP_FLAG_{name}"
-    env_val = os.environ.get(env_key)
-    if env_val is not None:
-        return env_val.lower() in ("1", "true", "yes", "on")
+    for env_key in (f"NOCP_FLAG_{name}", name):
+        env_val = os.environ.get(env_key)
+        if env_val is not None:
+            return env_val.lower() in ("1", "true", "yes", "on")
 
     return FEATURE_FLAGS.get(name, default)
 

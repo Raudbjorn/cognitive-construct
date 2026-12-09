@@ -1,8 +1,8 @@
 """Result type for error handling as values.
 
 Canonical implementation shared across all encyclopedia client libraries.
-Replaces per-package duplicates in codegraph, context7client, exaclient,
-gitingest, kagiclient, perplexity, and searxng.
+Replaces per-package duplicates in context7client, exaclient,
+kagiclient, perplexity, and searxng.
 
 Usage:
     from shared.result import Result, Ok, Err

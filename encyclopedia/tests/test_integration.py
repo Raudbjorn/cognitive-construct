@@ -149,6 +149,54 @@ class TestFullPipeline:
         exa_mock.assert_not_called()
         c7_mock.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_offline_general_and_library_queries_route_to_local_corpus(self):
+        """Zero keys + populated corpus falls back to local_corpus; keyed searches stay hosted-only."""
+        from encyclopedia import Credentials, FeatureFlags, execute_search
+
+        empty_creds = Credentials()
+        keyed_creds = Credentials(exa_key="fake-exa")
+        flags = FeatureFlags()
+        fake_hit = _fake_search_result(
+            title="auth_middleware.py",
+            content="Kubernetes auth middleware validates JWT tokens",
+            source="local_corpus",
+        )
+
+        with (
+            patch("encyclopedia.Credentials.load", return_value=empty_creds),
+            patch("encyclopedia.FeatureFlags", return_value=flags),
+            patch("encyclopedia._get_semantic_cache", return_value=None),
+            patch("encyclopedia._get_health_registry", return_value=None),
+            patch("encyclopedia._get_source_profiler", return_value=None),
+            patch("encyclopedia._has_indexed_local_corpus", return_value=True),
+            patch("encyclopedia.query_local_corpus", return_value=[fake_hit]),
+        ):
+            general = await execute_search("latest kubernetes auth middleware")
+            docs = await execute_search("kubernetes auth middleware")
+
+        assert general["status"] == "success"
+        assert general["query_type"] == "general_search"
+        assert general["sources_used"] == ["local_corpus"]
+        assert general["results"][0]["source"] == "local_corpus"
+
+        assert docs["status"] == "success"
+        assert docs["query_type"] == "library_docs"
+        assert docs["sources_used"] == ["local_corpus"]
+        assert docs["results"][0]["source"] == "local_corpus"
+
+        # Keyed general search must NOT blend local_corpus into web results.
+        with (
+            patch("encyclopedia.Credentials.load", return_value=keyed_creds),
+            patch("encyclopedia.FeatureFlags", return_value=flags),
+            patch("encyclopedia._get_semantic_cache", return_value=None),
+            patch("encyclopedia._get_health_registry", return_value=None),
+            patch("encyclopedia._get_source_profiler", return_value=None),
+            patch("encyclopedia._has_indexed_local_corpus", return_value=True),
+        ):
+            dry = await execute_search("latest kubernetes auth middleware", dry_run=True)
+        assert dry["target_sources"] == ["exa"]
+
 
 # ---------------------------------------------------------------------------
 # Semantic cache integration
@@ -413,6 +461,7 @@ class TestDegradation:
             patch("encyclopedia._get_semantic_cache", return_value=None),
             patch("encyclopedia._get_health_registry", return_value=None),
             patch("encyclopedia._get_source_profiler", return_value=None),
+            patch("encyclopedia._has_indexed_local_corpus", return_value=False),
         ):
             result = await execute_search("kubernetes auth")
 
@@ -473,6 +522,9 @@ class TestDegradation:
 
         creds = MagicMock()
         creds.validate.return_value = (False, "EXA_API_KEY not found")
+        creds.is_source_available = MagicMock(
+            side_effect=lambda source, _flags: (source in {"exa", "context7"}, None)
+        )
 
         with (
             patch("encyclopedia.Credentials.load", return_value=creds),

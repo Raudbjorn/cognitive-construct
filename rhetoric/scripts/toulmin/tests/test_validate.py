@@ -108,6 +108,42 @@ class TestStructuralCompleteness:
         assert result.status == ValidationStatus.INVALID
         assert any(f.type == "missing_required" and f.location == "warrant" for f in result.flags)
 
+    def test_ascii_deductive_canonicalization(self) -> None:
+        valid_graph = _make_graph(
+            inference_type=InferenceType.DEDUCTIVE,
+            formalization="P -> Q, P |- Q",
+            claim_confidence=Confidence.CERTAIN,
+            qualifier=Qualifier(text="necessarily", strength=Confidence.CERTAIN),
+        )
+        assert validate(valid_graph).status == ValidationStatus.VALID
+
+        invalid_graph = _make_graph(
+            inference_type=InferenceType.DEDUCTIVE,
+            formalization="Linux -> SSH, SSH |- Linux",
+            claim_confidence=Confidence.CERTAIN,
+            qualifier=Qualifier(text="necessarily", strength=Confidence.CERTAIN),
+        )
+        invalid_res = validate(invalid_graph)
+        assert invalid_res.status == ValidationStatus.INVALID
+        assert any(f.type == "affirming_consequent" for f in invalid_res.flags)
+
+    def test_crossref_handles_paraphrased_rebuttal(self) -> None:
+        graph = _make_graph(
+            rebuttals=[
+                Rebuttal(
+                    text="Rust compilation times are much slower than Go",
+                    severity=RebuttalSeverity.SIGNIFICANT,
+                    addressed=True,
+                    response="Incremental builds mitigate compile overhead",
+                )
+            ]
+        )
+        res = validate(
+            graph,
+            known_contradictions=["Rust compile times are slower than Go"],
+        )
+        assert not any(f.type == "incomplete_rebuttal" for f in res.flags)
+
     def test_missing_backing_is_warning(self) -> None:
         graph = _make_graph(backing=None)
         result = validate(graph)

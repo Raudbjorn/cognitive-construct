@@ -1,0 +1,8 @@
+{
+  "claim": {
+    "text": "This graph is missing its required data array"
+  },
+  "warrant": {
+    "text": "A warrant with no claim to support"
+  }
+}

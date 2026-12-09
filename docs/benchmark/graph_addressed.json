@@ -1,0 +1,38 @@
+{
+  "claim": {
+    "text": "PostgreSQL 16 improves performance for most workloads",
+    "scope": "general",
+    "confidence": "possible"
+  },
+  "data": [
+    {
+      "id": "data-1",
+      "text": "Release notes report a 5-10% throughput gain on parallel scans",
+      "source": "encyclopedia",
+      "strength": "strong"
+    }
+  ],
+  "warrant": {
+    "text": "Higher throughput per core means better workload performance",
+    "inference_type": "inductive",
+    "explicit": true
+  },
+  "backing": {
+    "text": "Official PostgreSQL release notes",
+    "source": "empirical_research"
+  },
+  "qualifier": {
+    "text": "for most workloads",
+    "strength": "possible",
+    "calibrated": true
+  },
+  "rebuttals": [
+    {
+      "id": "r1",
+      "text": "Compile times are slow for large schema migrations",
+      "severity": "critical",
+      "addressed": true,
+      "response": "Mitigated by using the parallel schema migration tooling shipped in 16.2"
+    }
+  ]
+}

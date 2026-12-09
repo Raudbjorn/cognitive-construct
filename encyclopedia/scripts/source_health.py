@@ -35,10 +35,13 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 try:
     from shared.events import EventType, create_event
     from shared.membrane import get_membrane
+    from shared.state_store import StateStore, publish_event
 
     _HAS_EVENTS = True
+    _HAS_STATE_STORE = True
 except ImportError:
     _HAS_EVENTS = False
+    _HAS_STATE_STORE = False
 
 # Cross-type fallback map (SPEC 3.5)
 FALLBACK_ROUTING: dict[str, list[str]] = {
@@ -125,7 +128,7 @@ class SourceHealth:
             return HealthState.HEALTHY
         if self._circuit_opened_at is None:
             return HealthState.CIRCUIT_OPEN
-        elapsed = time.monotonic() - self._circuit_opened_at
+        elapsed = time.time() - self._circuit_opened_at
         if elapsed >= self.cooldown:
             return HealthState.DEGRADED
         return HealthState.CIRCUIT_OPEN
@@ -144,7 +147,7 @@ class SourceHealth:
         self._total_queries += 1
         self._consecutive_failures = 0
         self._circuit_opened_at = None
-        self._last_success_at = time.monotonic()
+        self._last_success_at = time.time()
 
         if latency_ms > 0:
             self._latency_sum += latency_ms
@@ -161,10 +164,10 @@ class SourceHealth:
         self._total_queries += 1
         self._total_failures += 1
         self._consecutive_failures += 1
-        self._last_failure_at = time.monotonic()
+        self._last_failure_at = time.time()
 
         if self._consecutive_failures >= self.failure_threshold:
-            self._circuit_opened_at = time.monotonic()
+            self._circuit_opened_at = time.time()
 
         new_state = self.state
         if prev_state != new_state:
@@ -200,10 +203,56 @@ class HealthRegistry:
         self,
         failure_threshold: int = 3,
         cooldown: float = 60.0,
+        *,
+        persist: bool = False,
+        db_path: Path | None = None,
     ) -> None:
         self._failure_threshold = failure_threshold
         self._cooldown = cooldown
         self._sources: dict[str, SourceHealth] = {}
+        self._store: Any = None
+
+        if (persist or db_path is not None) and _HAS_STATE_STORE:
+            try:
+                self._store = StateStore.get_instance(db_path) if db_path is None else StateStore(db_path)
+                self._load_persisted()
+            except Exception:
+                logger.debug("Failed to initialize persistent health store", exc_info=True)
+                self._store = None
+
+    def _load_persisted(self) -> None:
+        """Hydrate source health state from SQLite StateStore."""
+        if not self._store:
+            return
+        for source, row in self._store.load_all_source_health().items():
+            h = self._get_or_create(source)
+            h._consecutive_failures = int(row.get("consecutive_failures", 0))
+            h._last_failure_at = row.get("last_failure_at")
+            h._last_success_at = row.get("last_success_at")
+            h._circuit_opened_at = row.get("circuit_opened_at")
+            h._total_queries = int(row.get("total_queries", 0))
+            h._total_failures = int(row.get("total_failures", 0))
+            h._latency_sum = float(row.get("latency_sum", 0.0))
+            h._latency_count = int(row.get("latency_count", 0))
+
+    def _persist_source(self, health: SourceHealth) -> None:
+        """Write a source's current health state to SQLite."""
+        if not self._store:
+            return
+        try:
+            self._store.save_source_health(
+                health.source,
+                consecutive_failures=health._consecutive_failures,
+                last_failure_at=health._last_failure_at,
+                last_success_at=health._last_success_at,
+                circuit_opened_at=health._circuit_opened_at,
+                total_queries=health._total_queries,
+                total_failures=health._total_failures,
+                latency_sum=health._latency_sum,
+                latency_count=health._latency_count,
+            )
+        except Exception:
+            logger.debug("Failed to persist source health for %s", health.source, exc_info=True)
 
     def _get_or_create(self, source: str) -> SourceHealth:
         if source not in self._sources:
@@ -222,6 +271,7 @@ class HealthRegistry:
         """Record a successful query for a source."""
         health = self._get_or_create(source)
         prev_state = health.record_success(latency_ms)
+        self._persist_source(health)
 
         # Emit restoration event on transition from degraded → healthy
         if prev_state in (HealthState.DEGRADED, HealthState.CIRCUIT_OPEN):
@@ -231,6 +281,7 @@ class HealthRegistry:
         """Record a failed query for a source."""
         health = self._get_or_create(source)
         prev_state = health.record_failure()
+        self._persist_source(health)
 
         # Emit degradation event on transition to circuit_open
         if prev_state is not None and health.state == HealthState.CIRCUIT_OPEN:
@@ -268,33 +319,35 @@ class HealthRegistry:
         ]
 
     def _emit_degraded(self, source: str) -> None:
-        """Emit ENCYCLOPEDIA_SOURCE_DEGRADED event (fire-and-forget)."""
+        """Emit and persist ENCYCLOPEDIA_SOURCE_DEGRADED event."""
         if not _HAS_EVENTS:
             return
         try:
             membrane = get_membrane("encyclopedia")
             if membrane and membrane.can_emit(EventType.ENCYCLOPEDIA_SOURCE_DEGRADED):
-                create_event(
+                event = create_event(
                     event_type=EventType.ENCYCLOPEDIA_SOURCE_DEGRADED,
                     source_skill="encyclopedia",
                     payload={"source": source, "reason": "circuit_open"},
                 )
+                publish_event(event, membrane=membrane, store=self._store)
                 logger.info("Source %s circuit-broken", source)
         except Exception:
             logger.debug("Failed to emit ENCYCLOPEDIA_SOURCE_DEGRADED for %s", source, exc_info=True)
 
     def _emit_restored(self, source: str) -> None:
-        """Emit ENCYCLOPEDIA_SOURCE_RESTORED event (fire-and-forget)."""
+        """Emit and persist ENCYCLOPEDIA_SOURCE_RESTORED event."""
         if not _HAS_EVENTS:
             return
         try:
             membrane = get_membrane("encyclopedia")
             if membrane and membrane.can_emit(EventType.ENCYCLOPEDIA_SOURCE_RESTORED):
-                create_event(
+                event = create_event(
                     event_type=EventType.ENCYCLOPEDIA_SOURCE_RESTORED,
                     source_skill="encyclopedia",
                     payload={"source": source},
                 )
+                publish_event(event, membrane=membrane, store=self._store)
                 logger.info("Source %s restored", source)
         except Exception:
             logger.debug("Failed to emit ENCYCLOPEDIA_SOURCE_RESTORED for %s", source, exc_info=True)

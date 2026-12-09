@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
@@ -81,6 +83,88 @@ JSON Schema:
 
 
 @dataclass(frozen=True)
+class ProviderConfig:
+    """Resolved OpenAI-compatible LLM provider configuration."""
+
+    name: str
+    api_base: str
+    api_key: str
+    model: str
+    supports_reasoning_effort: bool = False
+
+
+def load_rhetoric_env() -> None:
+    """Load rhetoric/.env.local and repo root .env.local without clobbering env."""
+    rhetoric_root = Path(__file__).resolve().parents[2]
+    repo_root = rhetoric_root.parent
+    for env_file in (rhetoric_root / ".env.local", repo_root / ".env.local"):
+        if env_file.exists():
+            try:
+                for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+                    line = raw_line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    key, _, value = line.partition("=")
+                    key = key.strip()
+                    value = value.strip().strip("\"'")
+                    if key and value:
+                        os.environ.setdefault(key, value)
+            except OSError:
+                pass
+
+
+def resolve_provider(
+    provider: str | None = None,
+    model_override: str | None = None,
+) -> ProviderConfig | None:
+    """Resolve an available OpenAI-compatible LLM provider from environment.
+
+    Supports Inception (Mercury), OpenAI, OpenRouter, DeepSeek, and Ollama.
+    """
+    load_rhetoric_env()
+
+    catalog: dict[str, tuple[str, str, str, bool]] = {
+        "inception": ("INCEPTION_API_KEY", "https://api.inceptionlabs.ai", "mercury-2", True),
+        "openai": ("OPENAI_API_KEY", "https://api.openai.com", "gpt-4o-mini", False),
+        "openrouter": ("OPENROUTER_API_KEY", "https://openrouter.ai/api", "openai/gpt-4o-mini", False),
+        "deepseek": ("DEEPSEEK_API_KEY", "https://api.deepseek.com", "deepseek-chat", False),
+    }
+
+    order = [provider.lower()] if provider else ["openai", "openrouter", "deepseek", "ollama", "inception"]
+    for name in order:
+        if name == "ollama":
+            ollama_url = os.environ.get("OLLAMA_URL")
+            if ollama_url:
+                return ProviderConfig(
+                    name="ollama",
+                    api_base=ollama_url.rstrip("/"),
+                    api_key="ollama",
+                    model=model_override or os.environ.get("OLLAMA_MODEL", "llama3.2"),
+                    supports_reasoning_effort=False,
+                )
+            continue
+        spec = catalog.get(name)
+        if not spec:
+            continue
+        env_var, base_url, default_model, supports_re = spec
+        key = os.environ.get(env_var, "")
+        if key:
+            if name == "inception":
+                logger.warning(
+                    "Inception Mercury API winds down on 2026-12-28; configure "
+                    "OPENAI_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY, or OLLAMA_URL."
+                )
+            return ProviderConfig(
+                name=name,
+                api_base=base_url,
+                api_key=key,
+                model=model_override or default_model,
+                supports_reasoning_effort=supports_re,
+            )
+    return None
+
+
+@dataclass(frozen=True)
 class DecompositionError:
     """Represents a failure in the decomposition process."""
 
@@ -91,9 +175,9 @@ class DecompositionError:
 async def decompose(
     intent: str,
     *,
-    api_base: str = "https://api.inceptionlabs.ai",
+    api_base: str = "https://api.openai.com",
     api_key: str = "",
-    model: str = "mercury-2",
+    model: str = "gpt-4o-mini",
     timeout: float = 30.0,
 ) -> ArgumentGraph | DecompositionError:
     """Decompose a natural-language argument intent into a Toulmin graph.
@@ -117,21 +201,24 @@ async def decompose(
         {"role": "user", "content": f"Decompose this argument:\n\n{intent}"},
     ]
 
+    request_body: dict[str, object] = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": 4096,
+        "temperature": 0.5,
+    }
+    if "inceptionlabs" in api_base or model.startswith("mercury"):
+        request_body["reasoning_effort"] = "medium"
+
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(
-                f"{api_base}/v1/chat/completions",
+                f"{api_base.rstrip('/')}/v1/chat/completions",
                 headers={
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {api_key}",
                 },
-                json={
-                    "model": model,
-                    "messages": messages,
-                    "max_tokens": 4096,
-                    "temperature": 0.5,  # low but not zero for Mercury's range
-                    "reasoning_effort": "medium",
-                },
+                json=request_body,
             )
             resp.raise_for_status()
     except httpx.HTTPStatusError as e:

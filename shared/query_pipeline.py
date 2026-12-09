@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 # Configuration
 # ------------------------------------------------------------------
 
-_REPO_HINT_RE = re.compile(r"repo:([a-zA-Z0-9_.\-]+/[a-zA-Z0-9_.\-]+)")
+_REPO_HINT_RE = re.compile(r"repo:([a-zA-Z0-9_.\-]+(?:/[a-zA-Z0-9_.\-]+)?)")
 _URL_RE = re.compile(r"https?://")
 _CODE_PATTERNS = [
     re.compile(r"\bdef\s+\w+"),

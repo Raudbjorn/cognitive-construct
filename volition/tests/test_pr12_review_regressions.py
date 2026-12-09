@@ -189,6 +189,9 @@ class TestAstDocstringAndSymbolExtraction:
             "Ends with backslash\\",
             'Ends with quote"',
             'Contains """ and \'\'\' together',
+            'Contains \'\'\' and ends with """',
+            'Contains """ and ends with \'\'\'',
+            'Contains \'\'\' and ends with """"',
         ):
             updated = _volition._docstring_new_lines(lines, loc, sample)
             assert updated is not None

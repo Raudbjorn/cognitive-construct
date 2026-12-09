@@ -9,11 +9,44 @@ import json
 import os
 import pathlib
 import shutil
+import tempfile
 
-BASE = pathlib.Path(os.environ.get("CC_DECISIVE_DIR", "/tmp/cc-decisive"))
+BASE = pathlib.Path(os.environ.get("CC_DECISIVE_DIR", "/tmp/cc-decisive")).expanduser()
+if BASE.is_symlink():
+    raise RuntimeError(f"Refusing to delete symlink base directory: {BASE}")
 if BASE.exists():
+    if not BASE.is_dir():
+        raise RuntimeError(f"Refusing to delete non-directory path: {BASE}")
+    resolved_base = BASE.resolve()
+    home = pathlib.Path.home().resolve()
+    repo_root = pathlib.Path(__file__).resolve().parents[3]
+    tmp_root = pathlib.Path(tempfile.gettempdir()).resolve()
+    protected = {
+        pathlib.Path("/"),
+        home,
+        tmp_root,
+        pathlib.Path("/tmp"),
+        pathlib.Path("/var/tmp"),
+        pathlib.Path("/home"),
+        pathlib.Path("/root"),
+        pathlib.Path("/usr"),
+        pathlib.Path("/var"),
+        pathlib.Path("/etc"),
+        repo_root,
+    }
+    if (
+        resolved_base in protected
+        or resolved_base in home.parents
+        or resolved_base in repo_root.parents
+        or resolved_base.parent == resolved_base
+    ):
+        raise RuntimeError(f"Refusing to delete critical directory: {resolved_base}")
+    if any(BASE.iterdir()) and not (BASE / "foreign_project" / "ledgerflow").is_dir():
+        raise RuntimeError(
+            f"Refusing to delete non-empty directory that does not contain a previous "
+            f"build_foreign output (missing foreign_project/ledgerflow): {BASE}"
+        )
     shutil.rmtree(BASE)
-
 PROJ = BASE / "foreign_project"
 (PROJ / "ledgerflow").mkdir(parents=True)
 (PROJ / "billing").mkdir(parents=True)

@@ -46,13 +46,21 @@ mkdir -p "$B/state/cc-armA" "$B/state/volition-armA"
 copy_repo() {
   local dest="$1"
   mkdir -p "$dest"
-  cp -a "$REPO/." "$dest/" 2>/dev/null || true
-  rm -rf "$dest/.git" "$dest/.omp" "$dest/docs/assets"
-  # The rubric and the published results must NOT reach the host arm: the
-  # rubric would let an agent tailor its answer to the scoring, and the
-  # report would hand it the previous verdict. The published run predates
-  # both files, so it was clean; this strip keeps a re-run clean too.
-  rm -rf "$dest/docs/benchmark" "$dest/docs/standalone-pivot-benchmark.md"
+  # Exclude VCS metadata, virtualenvs, caches, heavy design assets, and benchmark
+  # rubric/results during copy so they never bloat /tmp or leak into arm-A copies.
+  tar -C "$REPO" \
+    --exclude='.git' \
+    --exclude='.omp' \
+    --exclude='.venv' \
+    --exclude='venv' \
+    --exclude='node_modules' \
+    --exclude='__pycache__' \
+    --exclude='.pytest_cache' \
+    --exclude='.ruff_cache' \
+    --exclude='docs/assets' \
+    --exclude='docs/benchmark' \
+    --exclude='docs/standalone-pivot-benchmark.md' \
+    -cf - . | tar -C "$dest" -xf -
   mkdir -p "$dest/bench-fixtures"
   cp "$B"/fixtures/*.json "$dest/bench-fixtures/"
   # Disable the repo's own runnable local core for the host arm. The library

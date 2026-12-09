@@ -186,7 +186,9 @@ class ErrorCode(Enum):
     INTERNAL_ERROR = 4
 
 
-REPO_HINT_PATTERN = re.compile(r'repo:([a-zA-Z0-9_.\-]+/[a-zA-Z0-9_.\-]+)')
+REPO_HINT_PATTERN = re.compile(
+    r"(?:^|(?<=\s))repo:([a-zA-Z_][a-zA-Z0-9_.\-]*(?:/[a-zA-Z0-9_.\-]+)?)(?=$|\s)"
+)
 TRUTHY = {"1", "true", "yes", "on"}
 
 # ---------------------------------------------------------------------------
@@ -906,10 +908,13 @@ def query_local_corpus(
 
 
 def _resolve_local_corpus_roots(repo_hint: str) -> list[str]:
-    """Resolve a ``repo:owner/name`` (or ``repo:name``) hint to matching indexed roots."""
+    """Resolve an ``owner/name`` or ``name`` repo hint (optional ``repo:`` prefix) to indexed roots."""
     from shared.state_store import StateStore
 
-    hint_parts = tuple(p.lower() for p in Path(repo_hint.strip("/")).parts if p)
+    cleaned = repo_hint.strip()
+    if cleaned.lower().startswith("repo:"):
+        cleaned = cleaned[5:].strip()
+    hint_parts = tuple(p.lower() for p in Path(cleaned.strip("/")).parts if p)
     if not hint_parts:
         return []
     matched: list[str] = []
@@ -921,18 +926,30 @@ def _resolve_local_corpus_roots(repo_hint: str) -> list[str]:
     return matched
 
 
-def _query_local_corpus_roots(
+def _query_local_corpus_scoped(
     query: str,
     limit: int,
-    roots: list[str],
+    repo_hint: str | None = None,
 ) -> list[SearchResult]:
-    """Query local_corpus restricted strictly to ``roots``."""
+    """Search local_corpus (off the event loop), scoped strictly to ``repo_hint`` when provided.
+
+    Returns ``[]`` rather than raising when ``repo_hint`` is unindexed or
+    ambiguous across multiple owners (so caller typos never trip the shared
+    ``local_corpus`` circuit breaker or leak another owner's files).
+    """
+    if not repo_hint:
+        return query_local_corpus(query, limit=limit)
+    matched_roots = _resolve_local_corpus_roots(repo_hint)
+    if not matched_roots:
+        return []
+    # Reject ambiguous single-component repo:name hints that match multiple owners
+    if "/" not in repo_hint.removeprefix("repo:") and len(matched_roots) > 1:
+        return []
     combined: list[SearchResult] = []
-    for root in roots:
+    for root in matched_roots:
         combined.extend(query_local_corpus(query, limit=limit, root=root))
     combined.sort(key=lambda r: r.relevance, reverse=True)
     return combined[:limit]
-
 
 # ---------------------------------------------------------------------------
 # Main Query Orchestration
@@ -1002,8 +1019,9 @@ async def execute_search(
 
     # --- Step 2: Semantic cache check (Phase 4) ---
     cache = _get_semantic_cache()
+    cache_query_type = f"{query_type}:repo:{repo_hint.lower()}" if repo_hint else query_type
     if cache and not dry_run:
-        cached_results = cache.check(effective_query, query_type)
+        cached_results = cache.check(effective_query, cache_query_type)
         if cached_results is not None:
             resp = {
                 "status": "success",
@@ -1145,20 +1163,9 @@ async def execute_search(
         elif source == "searxng":
             coro = query_searxng(keyword_query, creds)
         elif source == "local_corpus":
-            if repo_hint:
-                matched_roots = _resolve_local_corpus_roots(repo_hint)
-                if not matched_roots:
-                    degradation.add_error(
-                        "local_corpus",
-                        f"Repository '{repo_hint}' is not indexed in local_corpus",
-                        is_optional_source("local_corpus"),
-                    )
-                    continue
-                coro = asyncio.to_thread(
-                    _query_local_corpus_roots, effective_query, limit * 2, matched_roots
-                )
-            else:
-                coro = asyncio.to_thread(query_local_corpus, effective_query, limit * 2)
+            coro = asyncio.to_thread(
+                _query_local_corpus_scoped, effective_query, limit * 2, repo_hint
+            )
         else:
             continue
         task = asyncio.create_task(run_source_task(source, coro))
@@ -1297,8 +1304,7 @@ async def execute_search(
     # --- Step 8: Store in semantic cache (Phase 4) ---
     result_dicts = [r.to_dict() for r in results]
     if cache:
-        cache.store(effective_query, query_type, result_dicts, sources_used)
-
+        cache.store(effective_query, cache_query_type, result_dicts, sources_used)
     resp = {
         "status": "success",
         "query_type": query_type,

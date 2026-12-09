@@ -365,6 +365,15 @@ class TestDiscreteEFEAndRule5Monotonicity:
                 "context": {"plan_id": plan_id, "step_id": step_id, "action": "edit x"},
                 "timestamp": ts,
             })
+        # Manual opposite-polarity feedback for an already-recorded execution MUST survive
+        store.record_feedback_signal({
+            "event_id": "ev-override",
+            "signal_type": "partial",
+            "source": "code_edit",
+            "weight": 1.0,
+            "context": {"plan_id": "p-0", "step_id": "s1", "note": "human override"},
+            "timestamp": "2026-12-09T10:04:00+00:00",
+        })
         # Also add one genuinely independent manual feedback row (no matching execution)
         store.record_feedback_signal({
             "event_id": "ev-manual",
@@ -374,10 +383,17 @@ class TestDiscreteEFEAndRule5Monotonicity:
             "context": {"note": "manual"},
             "timestamp": "2026-12-09T10:05:00+00:00",
         })
+        # Malformed context_json must not abort SQLite json_extract evaluation
+        with store._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO feedback_signals (event_id, signal_type, source, weight, context_json, timestamp)
+                VALUES ('ev-bad-json', 'useful', 'code_edit', 1.0, '{not valid json', '2026-12-09T10:06:00+00:00')
+                """
+            )
 
         posteriors = compute_handler_posteriors(db_path=db, decay=0.95)
         p = posteriors["code_edit"]
-        # Exactly 3 unique observations (2 failed executions + 1 independent feedback), NOT 5
-        expected_eff = 1.0 + 0.95 + 0.95**2
+        # 5 unique observations (2 failed executions + 1 partial override + 1 manual + 1 malformed-ctx feedback)
+        expected_eff = sum(0.95**k for k in range(5))
         assert abs(p.effective_samples - expected_eff) < 1e-3
-        assert p.effective_samples < 3.0

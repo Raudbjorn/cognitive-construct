@@ -12,7 +12,6 @@ Pure stdlib + NumPy (zero pymdp / JAX / scipy):
 
 from __future__ import annotations
 
-import json
 import math
 import sqlite3
 import sys
@@ -156,12 +155,12 @@ def compute_handler_posteriors(
             }
             allowed_tuple = tuple(sorted(allowed))
 
-            counted_execs: set[tuple[str, str, str]] = set()
-            if "step_executions" in tables:
+            has_execs = "step_executions" in tables
+            if has_execs:
                 for h in allowed_tuple:
                     rows = conn.execute(
                         """
-                        SELECT plan_id, step_id, handler, status, postcondition_ok, taint_flagged, updated_at
+                        SELECT handler, status, postcondition_ok, taint_flagged, updated_at
                         FROM step_executions
                         WHERE status != 'pending' AND handler = ?
                         ORDER BY updated_at DESC
@@ -170,10 +169,6 @@ def compute_handler_posteriors(
                         (h, window_limit),
                     ).fetchall()
                     for r in rows:
-                        plan_id = str(r["plan_id"] or "")
-                        step_id = str(r["step_id"] or "")
-                        if plan_id and step_id:
-                            counted_execs.add((h, plan_id, step_id))
                         ok = (
                             (r["status"] == "success")
                             and bool(r["postcondition_ok"])
@@ -185,28 +180,74 @@ def compute_handler_posteriors(
 
             if "feedback_signals" in tables:
                 for h in allowed_tuple:
-                    rows = conn.execute(
-                        """
-                        SELECT source, signal_type, weight, context_json, timestamp
-                        FROM feedback_signals
-                        WHERE source = ?
-                        ORDER BY id DESC
-                        LIMIT ?
-                        """,
-                        (h, window_limit),
-                    ).fetchall()
+                    if has_execs:
+                        try:
+                            rows = conn.execute(
+                                """
+                                SELECT f.source, f.signal_type, f.weight, f.timestamp
+                                FROM feedback_signals f
+                                WHERE f.source = ?
+                                  AND NOT EXISTS (
+                                      SELECT 1
+                                      FROM step_executions se
+                                      WHERE se.status != 'pending'
+                                        AND se.handler = f.source
+                                        AND se.plan_id = CASE
+                                            WHEN json_valid(f.context_json)
+                                            THEN CAST(json_extract(f.context_json, '$.plan_id') AS TEXT)
+                                            ELSE NULL
+                                        END
+                                        AND se.step_id = CASE
+                                            WHEN json_valid(f.context_json)
+                                            THEN CAST(json_extract(f.context_json, '$.step_id') AS TEXT)
+                                            ELSE NULL
+                                        END
+                                        AND (
+                                            (
+                                                se.status = 'success'
+                                                AND se.postcondition_ok = 1
+                                                AND se.taint_flagged = 0
+                                                AND LOWER(f.signal_type) = 'useful'
+                                            )
+                                            OR (
+                                                (
+                                                    se.status != 'success'
+                                                    OR se.postcondition_ok = 0
+                                                    OR se.taint_flagged = 1
+                                                )
+                                                AND LOWER(f.signal_type) = 'not_useful'
+                                            )
+                                        )
+                                  )
+                                ORDER BY f.id DESC
+                                LIMIT ?
+                                """,
+                                (h, window_limit),
+                            ).fetchall()
+                        except sqlite3.OperationalError:
+                            # Fallback for SQLite builds without JSON1
+                            rows = conn.execute(
+                                """
+                                SELECT source, signal_type, weight, timestamp
+                                FROM feedback_signals
+                                WHERE source = ?
+                                ORDER BY id DESC
+                                LIMIT ?
+                                """,
+                                (h, window_limit),
+                            ).fetchall()
+                    else:
+                        rows = conn.execute(
+                            """
+                            SELECT source, signal_type, weight, timestamp
+                            FROM feedback_signals
+                            WHERE source = ?
+                            ORDER BY id DESC
+                            LIMIT ?
+                            """,
+                            (h, window_limit),
+                        ).fetchall()
                     for r in rows:
-                        raw_ctx = r["context_json"] if "context_json" in r.keys() else None
-                        if raw_ctx:
-                            try:
-                                ctx = json.loads(raw_ctx)
-                            except (ValueError, TypeError):
-                                ctx = None
-                            if isinstance(ctx, dict):
-                                fb_plan = str(ctx.get("plan_id") or "")
-                                fb_step = str(ctx.get("step_id") or "")
-                                if fb_plan and fb_step and (h, fb_plan, fb_step) in counted_execs:
-                                    continue
                         sig = str(r["signal_type"] or "").lower()
                         w_sig = max(0.1, min(float(r["weight"] or 1.0), 2.0))
                         if sig == "useful":

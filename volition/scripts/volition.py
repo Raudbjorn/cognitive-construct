@@ -503,7 +503,9 @@ def _docstring_new_lines(
         quote = '"""'
         text = text.replace('"""', r'\"\"\"')
     if text.endswith(quote[0]):
-        text = text[:-1] + "\\" + text[-1]
+        prefix = text[:-1]
+        if (len(prefix) - len(prefix.rstrip("\\"))) % 2 == 0:
+            text = f"{prefix}\\{text[-1]}"
     def _format_doc_lines(head: str, tail: str, cont_indent: str) -> list[str]:
         parts = f"{quote}{text}{quote}".splitlines()
         if len(parts) == 1:

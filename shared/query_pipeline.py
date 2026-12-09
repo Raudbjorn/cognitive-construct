@@ -34,7 +34,9 @@ logger = logging.getLogger(__name__)
 # Configuration
 # ------------------------------------------------------------------
 
-_REPO_HINT_RE = re.compile(r"repo:([a-zA-Z0-9_.\-]+/[a-zA-Z0-9_.\-]+)")
+_REPO_HINT_RE = re.compile(
+    r"(?:^|(?<=\s))repo:([a-zA-Z_][a-zA-Z0-9_.\-]*(?:/[a-zA-Z0-9_.\-]+)?)(?=$|\s)"
+)
 _URL_RE = re.compile(r"https?://")
 _CODE_PATTERNS = [
     re.compile(r"\bdef\s+\w+"),
@@ -107,7 +109,7 @@ class ProcessedQuery:
     """Classified query type for routing: library_docs | general_search | code_context | repository."""
 
     repo_hint: str | None
-    """Extracted ``repo:owner/name`` hint, if present."""
+    """Extracted ``repo:owner/name`` or ``repo:name`` hint, if present."""
 
     cleaned_query: str
     """Query with repo hint and type prefix stripped."""
@@ -310,7 +312,7 @@ def _normalize(query: str) -> str:
 
 
 def _extract_repo_hint(query: str) -> tuple[str | None, str]:
-    """Extract ``repo:owner/name`` and return (hint, cleaned_query)."""
+    """Extract ``repo:owner/name`` or ``repo:name`` and return (hint, cleaned_query)."""
     match = _REPO_HINT_RE.search(query)
     if not match:
         return None, query

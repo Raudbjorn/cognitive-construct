@@ -157,7 +157,8 @@ class StateStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_step_executions_plan
                     ON step_executions (plan_id, step_id);
-
+                CREATE INDEX IF NOT EXISTS idx_step_executions_handler
+                    ON step_executions (handler, updated_at DESC);
                 CREATE TABLE IF NOT EXISTS fact_ledger (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     plan_id TEXT NOT NULL,

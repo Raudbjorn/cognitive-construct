@@ -280,14 +280,11 @@ def compute_grounded_extension(
     arguments: set[str],
     attacks: set[tuple[str, str]],
 ) -> set[str]:
-    """Compute the defended set of an argumentation framework (pure stdlib).
+    """Compute the Dung (1995) grounded extension F_AF^∞(∅) (pure stdlib).
 
-    An argument is *defended* when every argument attacking it is itself
-    attacked by an already-defended argument. This is the two-level defence
-    operator: it is deliberately stricter than Dung's textbook grounded
-    extension (where only direct attackers matter), so that a rebuttal which
-    has been answered stops counting against the claim while an unanswered
-    one still defeats it.
+    Iterates the characteristic defense operator from ∅ until fixed point:
+    an argument is accepted when every argument attacking it is itself
+    attacked by an already-accepted argument (Dung 1995, Definitions 6 & 20).
     """
     attackers: dict[str, set[str]] = {a: set() for a in arguments}
     for src, dst in attacks:

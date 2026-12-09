@@ -13,7 +13,7 @@ python3 rhetoric/scripts/rhetoric.py demo
 # Validate a pre-built argument graph (no API needed)
 python3 rhetoric/scripts/rhetoric.py validate path/to/graph.json
 
-# Analyze argument structure (requires INCEPTION_API_KEY)
+# Analyze argument structure (requires an OpenAI-compatible LLM key or OLLAMA_URL)
 python3 rhetoric/scripts/rhetoric.py plan "PostgreSQL 16 improves performance for most workloads"
 ```
 
@@ -21,7 +21,7 @@ python3 rhetoric/scripts/rhetoric.py plan "PostgreSQL 16 improves performance fo
 
 | Command | API Required | Description |
 |---------|--------------|-------------|
-| `plan` | INCEPTION_API_KEY | Decompose + validate + strategize |
+| `plan` | OpenAI / OpenRouter / DeepSeek / Ollama | Decompose + validate + strategize |
 | `validate` | none | Validate a JSON argument graph |
 | `demo` | none | Run built-in demo cases |
 
@@ -40,7 +40,7 @@ rhetoric/
         ├── validate.py       # Four-pass symbolic validation
         ├── decompose.py      # LLM-powered intent → graph decomposition
         ├── strategy.py       # Audience-based delivery strategy
-        ├── bridge.py         # Structural analogy via Mercury
+        ├── bridge.py         # Structural analogy bridge (OpenAI-compatible)
         ├── engine.py         # Pipeline orchestrator
         ├── cli.py            # Exported functions for rhetoric.py
         └── tests/            # 39 deterministic tests
@@ -58,8 +58,8 @@ The engine runs four passes on every argument graph — pure functions, no LLM c
 ## Configuration
 
 ```bash
-# Only needed for 'plan' command
-INCEPTION_API_KEY=...   # Mercury API for decomposition + analogy bridge
+# Only needed for 'plan' command (any one provider)
+OPENAI_API_KEY=...      # or OPENROUTER_API_KEY, DEEPSEEK_API_KEY, or OLLAMA_URL
 ```
 
 The `validate` and `demo` commands require no API keys or network access.

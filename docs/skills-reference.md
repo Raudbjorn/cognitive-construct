@@ -56,7 +56,8 @@ Every skill needs a `SKILL.md` file with YAML frontmatter:
 name: my-skill              # kebab-case, max 64 chars
 description: Brief purpose  # max 200 chars, shown in discovery
 version: 1.0.0
-dependencies: python>=3.8   # optional
+dependencies:               # optional; list form (see shared.validators.SkillMetadata)
+  - python>=3.8
 license: MIT                # optional
 ---
 

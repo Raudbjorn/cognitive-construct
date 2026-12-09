@@ -1,10 +1,10 @@
 ---
 name: encyclopedia
 description: Knowledge retrieval from multiple sources. Search docs, web, and code with intelligent routing, RRF fusion, circuit breakers, and semantic caching.
+version: 3.0.0
 license: MIT
-metadata:
-  version: 3.0.0
-  dependencies: python>=3.10
+dependencies:
+  - python>=3.10
 ---
 
 # Encyclopedia: The World's Knowledge

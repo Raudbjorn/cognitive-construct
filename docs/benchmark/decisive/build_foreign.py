@@ -13,17 +13,24 @@ import shutil
 BASE = pathlib.Path(os.environ.get("CC_DECISIVE_DIR", "/tmp/cc-decisive")).expanduser()
 if BASE.exists():
     resolved_base = BASE.resolve()
+    home = pathlib.Path.home().resolve()
     repo_root = pathlib.Path(__file__).resolve().parents[3]
     protected = {
         pathlib.Path("/"),
-        pathlib.Path.home().resolve(),
+        home,
         pathlib.Path("/home"),
+        pathlib.Path("/root"),
         pathlib.Path("/usr"),
         pathlib.Path("/var"),
         pathlib.Path("/etc"),
         repo_root,
     }
-    if resolved_base in protected or resolved_base.parent == resolved_base:
+    if (
+        resolved_base in protected
+        or resolved_base in home.parents
+        or resolved_base in repo_root.parents
+        or resolved_base.parent == resolved_base
+    ):
         raise RuntimeError(f"Refusing to delete critical directory: {resolved_base}")
     shutil.rmtree(resolved_base)
 PROJ = BASE / "foreign_project"

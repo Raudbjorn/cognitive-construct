@@ -375,6 +375,7 @@ async def _run_single_step(
     effect_id: str,
     override_handler: str | None = None,
     skip_idempotency: bool = False,
+    expected_live_post_hash: str | None = None,
 ) -> tuple[dict[str, Any], list[str], bool, str | None, str | None, str | None, int]:
     """Execute one step attempt with optimistic concurrency, fallback, and postcondition checks."""
     t0 = time.perf_counter()
@@ -388,14 +389,20 @@ async def _run_single_step(
     if state_store is not None and not skip_idempotency:
         prior_exec = state_store.get_step_execution(effect_id)
         if prior_exec and prior_exec.get("committed") and prior_exec.get("postcondition_ok"):
-            # Verify live target still matches recorded post_state_hash before accepting replay
+            # Verify live target matches the latest committed post-state for this
+            # target in the plan (accounting for later committed edits to the same file).
             recorded_post = prior_exec.get("post_state_hash")
-            if recorded_post is not None and target_path and pre_hash != recorded_post:
+            expected_post = (
+                expected_live_post_hash
+                if expected_live_post_hash is not None
+                else recorded_post
+            )
+            if expected_post is not None and target_path and pre_hash != expected_post:
                 conflict_result: dict[str, Any] = {
                     "status": "error",
                     "message": (
                         f"Persisted post-state mismatch on '{target_path}': "
-                        f"expected hash {recorded_post}, found {pre_hash}"
+                        f"expected hash {expected_post}, found {pre_hash}"
                     ),
                     "code": "STALE_STATE_CONFLICT",
                     "effect_id": effect_id,
@@ -566,10 +573,30 @@ async def execute_plan(
     step_outputs: dict[str, Any] = {}
     fact_ledger = FactLedger(plan.plan_id, state_store=state_store)
     recovery_ctrl = RecoveryController(max_budget=max(0, int(recovery_budget)))
+    latest_committed_post: dict[str, str] = {}
+    if state_store is not None:
+        for s in ordered_steps:
+            tp = s.inputs.get("target_path") or s.inputs.get("file")
+            if not tp:
+                continue
+            rec = state_store.get_step_execution(compute_effect_id(plan.plan_id, s))
+            if (
+                rec
+                and rec.get("committed")
+                and rec.get("postcondition_ok")
+                and rec.get("post_state_hash") is not None
+            ):
+                latest_committed_post[str(Path(str(tp)).resolve())] = rec["post_state_hash"]
 
     for step in ordered_steps:
         resolved = resolve_inputs(step.inputs, step_outputs)
         effect_id = compute_effect_id(plan.plan_id, step)
+        step_tp = resolved.get("target_path") or resolved.get("file")
+        expected_live_post = (
+            latest_committed_post.get(str(Path(str(step_tp)).resolve()))
+            if step_tp
+            else None
+        )
 
         result, attempted_fallbacks, post_ok, taint_reason, pre_hash, post_hash, duration_ms = (
             await _run_single_step(
@@ -578,6 +605,7 @@ async def execute_plan(
                 resolved,
                 state_store=state_store,
                 effect_id=effect_id,
+                expected_live_post_hash=expected_live_post,
             )
         )
 

@@ -131,6 +131,18 @@ class TestAstDocstringAndSymbolExtraction:
         assert fn.name == "foo"
         assert ast.get_docstring(fn) == "New doc."
 
+    def test_replace_body_docstring_preserves_same_line_trailing_statement(self) -> None:
+        src = 'def foo():\n    """Old doc."""; return 42\n'
+        lines = src.splitlines()
+        loc = {"start_line": 1, "end_line": 2}
+        updated = _volition._docstring_new_lines(lines, loc, "New doc.")
+        assert updated is not None
+        code = "\n".join(updated)
+        ns: dict[str, Any] = {}
+        exec(compile(code, "<test>", "exec"), ns)
+        assert ns["foo"].__doc__ == "New doc."
+        assert ns["foo"]() == 42
+
 
 class TestExecutorAndRecoveryHardening:
     def test_compute_effect_id_incorporates_inputs(self) -> None:
@@ -268,6 +280,57 @@ class TestExecutorAndRecoveryHardening:
         fourth = await _executor.execute_plan(plan, persist_effects=True, db_path=db)
         assert fourth[0].status == "error"
         assert fourth[0].data.get("code") == "STALE_STATE_CONFLICT"
+
+    @pytest.mark.asyncio
+    async def test_multi_step_edits_to_same_target_resume_cleanly(self, tmp_path: Path) -> None:
+        _handlers.clear_registry()
+        _handlers.register_defaults()
+        target = tmp_path / "shared.py"
+        target.write_text("x = 0\n", encoding="utf-8")
+        calls = {"s1": 0, "s2": 0}
+
+        async def _edit(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
+            if action == "write 1":
+                calls["s1"] += 1
+                target.write_text("x = 1\n", encoding="utf-8")
+                return {"status": "success", "summary": "wrote 1"}
+            calls["s2"] += 1
+            target.write_text("x = 2\n", encoding="utf-8")
+            return {"status": "success", "summary": "wrote 2"}
+
+        _handlers.get_handler("code_edit").dispatch_fn = _edit
+        db = tmp_path / "state.db"
+        plan = _make_plan(
+            _planner.PlanStep(
+                step_id="s1",
+                handler="code_edit",
+                action="write 1",
+                inputs={"target_path": str(target)},
+            ),
+            _planner.PlanStep(
+                step_id="s2",
+                handler="code_edit",
+                action="write 2",
+                inputs={"target_path": str(target)},
+                depends_on=["s1"],
+            ),
+            plan_id="same-target-two-edits",
+        )
+        first = await _executor.execute_plan(plan, persist_effects=True, db_path=db)
+        assert [o.status for o in first] == ["success", "success"]
+        assert calls == {"s1": 1, "s2": 1}
+
+        # Resuming must accept both steps because live target matches s2's final committed hash
+        resumed = await _executor.execute_plan(plan, persist_effects=True, db_path=db)
+        assert [o.status for o in resumed] == ["success", "success"]
+        assert all(o.data.get("idempotent_replay") is True for o in resumed)
+        assert calls == {"s1": 1, "s2": 1}
+
+        # External revert back to s1's intermediate content still conflicts against latest committed hash
+        target.write_text("x = 1\n", encoding="utf-8")
+        conflicted = await _executor.execute_plan(plan, persist_effects=True, db_path=db)
+        assert conflicted[0].status == "error"
+        assert conflicted[0].data.get("code") == "STALE_STATE_CONFLICT"
 
     @pytest.mark.asyncio
     async def test_dependency_rollback_skips_irreversible_ancestor(self, tmp_path: Path) -> None:

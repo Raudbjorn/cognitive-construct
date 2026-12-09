@@ -517,16 +517,12 @@ def _docstring_new_lines(
         return lines[:body_idx] + [f"{indent}{quote}{text}{quote}"] + lines[body_idx:]
     start, end = span
     first = node.body[0]
-    if start == node.lineno - 1:
-        # Inline single-line docstring (`def foo(): """Old."""`): preserve the
-        # surrounding header and any trailing statements on the same line.
-        if start != end or first.end_col_offset is None:
-            return None
-        line = lines[start]
-        updated = f"{line[:first.col_offset]}{quote}{text}{quote}{line[first.end_col_offset:]}"
-        return lines[:start] + [updated] + lines[start + 1 :]
-    indent = " " * (len(lines[start]) - len(lines[start].lstrip()))
-    return lines[:start] + [f"{indent}{quote}{text}{quote}"] + lines[end + 1 :]
+    if first.end_col_offset is None:
+        return None
+    head = lines[start][: first.col_offset]
+    tail = lines[end][first.end_col_offset :]
+    updated = f"{head}{quote}{text}{quote}{tail}"
+    return lines[:start] + [updated] + lines[end + 1 :]
 
 def _docstring_diff(
     lines: list[str],

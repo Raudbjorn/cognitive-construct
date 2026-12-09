@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Multi-provider LLM routing wrapper following MCP client architecture"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 authors = [{ name = "Volition" }]
 keywords = ["llm", "openai", "anthropic", "deepseek", "gemini", "grok", "mistral", "routing"]
 classifiers = [
@@ -17,21 +17,20 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Typing :: Typed",
 ]
 dependencies = [
-    "httpx>=0.25.0",
+    "httpx>=0.28",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=7.0",
-    "pytest-asyncio>=0.21",
-    "mypy>=1.0",
-    "ruff>=0.1",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "mypy>=1.14",
+    "ruff>=0.9",
 ]
 
 [project.scripts]
@@ -41,11 +40,11 @@ cross-llm-mcp = "cross_llm_mcp.cli:main"
 packages = ["src/cross_llm_mcp"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 strict = true
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]

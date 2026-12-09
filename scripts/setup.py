@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.10"
-# dependencies = ["rich>=13.0", "httpx>=0.27"]
+# requires-python = ">=3.12"
+# dependencies = ["rich>=13.0", "httpx>=0.28"]
 # ///
 """
 Cognitive Construct Configuration Setup

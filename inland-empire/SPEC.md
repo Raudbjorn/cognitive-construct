@@ -40,5 +40,5 @@ Construct. It unifies three storage tiers behind a single CLI interface:
 ## 3. Degradation Hierarchy
 
 - Hosted Mem0 unavailable → patterns route to Graph automatically.
-- `libsql_experimental` not installed → local `file:` DB falls back to stdlib `sqlite3` (WAL mode).
+- `libsql` not installed → local `file:` DB falls back to stdlib `sqlite3` (WAL mode).
 - `model2vec` not installed → local ranking and associative field similarity fall back to pure-NumPy TF-IDF (`degraded_reasons: ["model2vec_unavailable"]`).

@@ -185,10 +185,10 @@ inland-empire/
 ## Dependencies
 
 ### Required
-- `memory_libsql` (included)
-- `libsql_experimental` (`uv pip install libsql_experimental`)
+- `memory_libsql` (included; local SQLite via stdlib `sqlite3` out of the box)
 
 ### Optional
+- `libsql` (`uv pip install libsql`, for remote Turso / `libsql://` URLs)
 - `openmemory` (included, for semantic backend)
 - `httpx` (for Mem0 API calls)
 

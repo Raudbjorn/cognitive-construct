@@ -8,7 +8,7 @@ version = "0.5.0"
 description = "OpenAI web search client with reasoning model support"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 authors = [{ name = "Volition" }]
 keywords = ["openai", "websearch", "api", "client", "gpt", "reasoning"]
 classifiers = [
@@ -17,23 +17,22 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Typing :: Typed",
 ]
 dependencies = [
     "click>=8.1.0",
-    "httpx>=0.25.0",
+    "httpx>=0.28",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=7.0",
-    "pytest-asyncio>=0.21",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
     "pytest-cov>=4.0",
-    "mypy>=1.0",
-    "ruff>=0.1",
+    "mypy>=1.14",
+    "ruff>=0.9",
 ]
 
 [project.scripts]
@@ -43,11 +42,11 @@ openai-websearch = "openai_websearch_mcp:main"
 packages = ["src/openai_websearch_mcp"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 strict = true
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]

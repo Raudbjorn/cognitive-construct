@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 try:
-    import libsql_experimental as libsql  # type: ignore[import-not-found]
+    import libsql  # type: ignore[import-not-found]
 except ImportError:
     libsql = None
 
@@ -134,12 +134,12 @@ class MemoryClient:
         """
         try:
             url = self._config.url
-            # Remote Turso / libsql:// requires libsql_experimental
+            # Remote Turso / libsql:// requires libsql
             if self._config.auth_token or url.startswith(("libsql://", "https://", "http://")):
                 if libsql is None:
                     return Err(
                         MemoryError(
-                            "libsql_experimental is required for remote LibSQL URLs",
+                            "libsql is required for remote LibSQL URLs (uv pip install libsql)",
                             code="IMPORT_ERROR",
                         )
                     )

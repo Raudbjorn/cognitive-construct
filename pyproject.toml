@@ -4,20 +4,23 @@ version = "2.1.0"
 description = "Four cognitive skills (Encyclopedia, Inland Empire, Rhetoric, Volition) with shared retrieval, memory, symbolic validation, and executive infrastructure."
 requires-python = ">=3.12"
 dependencies = [
-    "httpx>=0.27",
-    "model2vec>=0.12.1",
+    "httpx>=0.28",
     "numpy>=2.2.0",
-    "pydantic>=2.0",
+    "pydantic>=2.10",
 ]
 
 [project.optional-dependencies]
+embeddings = [
+    "model2vec>=0.12.1",
+]
 setup = [
     "rich>=13.0",
 ]
 dev = [
-    "pytest>=8.0",
-    "pytest-asyncio>=0.24",
-    "ruff>=0.8",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "ruff>=0.9",
+    "mypy>=1.14",
 ]
 
 [tool.pytest.ini_options]

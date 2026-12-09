@@ -26,11 +26,12 @@ Volition replaces reactive keyword matching with semantic understanding. When yo
 Every action flows through this pipeline:
 
 ```text
-user prompt → Trust-Zone Guard (S1-Evo) + Intent Classifier (RRF) + MuddleBench 2×2
+user prompt → Trust-Zone Guard (S1-Evo) + Intent Classifier (RRF + APS Conformal) + MuddleBench 2×2
                     |
         [Optional System-2 Toulmin deliberation on low margin / --system2]
                     |
-        CASEL 6-Mode Consequence Policy (EMA-calibrated p̂_t × ĉ_t × reversibility)
+        Epistemic Gate (Beta-Bernoulli posteriors + 1-step Discrete EFE, Rule 5 monotonic)
+        + CASEL 6-Mode Consequence Policy (EMA-calibrated p̂_t × ĉ_t × reversibility)
         ├── clarify / approve / abstain / sandbox_preview → user (+ frame_rejection_options)
         └── direct / verify
                     |
@@ -50,7 +51,7 @@ user prompt → Trust-Zone Guard (S1-Evo) + Intent Classifier (RRF) + MuddleBenc
          result → user
 ```
 
-The classifier fuses two signals via Reciprocal Rank Fusion (RRF): embedding similarity (Model2Vec, weighted 0.7) and keyword overlap (weighted 0.3). Historical feedback from prior executions provides a conservative adjustment (+-10%).
+The classifier fuses two signals via Reciprocal Rank Fusion (RRF): embedding similarity (Model2Vec, weighted 0.7) and keyword overlap (weighted 0.3). Historical feedback from prior executions provides a conservative adjustment (+-10%). Alongside scalar routing scores, `epistemic.py` computes Adaptive Prediction Sets (`conformal_handler_set`), exponentially decayed Beta-Bernoulli reliability posteriors (`handler_posterior`: `mean_reliability`, `ci90_width`, `effective_samples`, `regime`), and a 1-step discrete Expected Free Energy advisory (`epistemic_advisory`: `proceed` | `investigate_first` | `clarify`), strictly monotonic per Constitution Rule 5.
 
 ## Commands
 

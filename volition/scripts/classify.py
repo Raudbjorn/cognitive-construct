@@ -81,6 +81,7 @@ class ClassificationResult:
     feedback_adjustment: float = 0.0
     margin: float = 0.0  # top1 - top2 score gap (distribution sharpness)
     warnings: list[str] = field(default_factory=list)
+    conformal_handler_set: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -265,6 +266,7 @@ def classify_intent(
     use_feedback: bool = True,
     *,
     untrusted_context: str | None = None,
+    include_conformal: bool = True,
 ) -> ClassificationResult:
     """Classify user action intent via embedding + keyword fusion.
 
@@ -489,6 +491,17 @@ def classify_intent(
     second_score = candidates[1].fused_score if len(candidates) > 1 else 0.0
     margin = max(0.0, top.fused_score - second_score)
 
+    conformal_set: list[str] = []
+    if include_conformal and candidates:
+        try:
+            try:
+                from .epistemic import predict_conformal_set
+            except ImportError:
+                from epistemic import predict_conformal_set
+            conformal_set = predict_conformal_set(candidates)
+        except Exception:
+            conformal_set = []
+
     return ClassificationResult(
         action=action,
         candidates=candidates,
@@ -498,6 +511,7 @@ def classify_intent(
         feedback_adjustment=top.feedback_adjustment,
         margin=margin,
         warnings=warnings,
+        conformal_handler_set=conformal_set,
     )
 
 

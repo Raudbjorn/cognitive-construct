@@ -55,6 +55,7 @@ class PreflightResult:
     plan_id: str = ""
     status: str = "valid"  # "valid", "flagged", or "blocked"
     passes: dict[str, PassResult] = field(default_factory=dict)
+    epistemic_advisory: str | None = None
 
     @property
     def all_flags(self) -> list[PreflightFlag]:
@@ -474,10 +475,13 @@ def preflight_validate(
     capabilities: dict[str, Any] | None = None,
     confirm: bool = False,
     commitments: list[Any] | None = None,
+    epistemic_decision: Any = None,
 ) -> PreflightResult:
     """Run all six pre-flight validation passes.
 
     Constitution Rule 3: CRITICAL flags block execution.
+    Constitution Rule 5: Epistemic advisories may only add caution warnings,
+    never relax a CRITICAL block or safety requirement.
     """
     # Check RHETORIC_PREFLIGHT feature flag
     rhetoric_preflight = False
@@ -497,9 +501,26 @@ def preflight_validate(
         "information_flow": pass_information_flow(plan),
     }
 
+    advisory: str | None = None
+    if epistemic_decision is not None:
+        advisory = getattr(epistemic_decision, "epistemic_advisory", None)
+        if advisory in ("investigate_first", "clarify"):
+            rationale = getattr(epistemic_decision, "rationale", "Elevated epistemic uncertainty")
+            passes["risk_assessment"].flags.append(
+                PreflightFlag(
+                    type="epistemic_high_uncertainty",
+                    severity="WARNING",
+                    step_id="plan",
+                    description=f"Epistemic gate advises '{advisory}': {rationale}",
+                    remediation="Inspect handler telemetry, verify preconditions, or clarify intent before executing.",
+                )
+            )
+            passes["risk_assessment"].status = "flagged"
+
     result = PreflightResult(
         plan_id=plan.plan_id,
         passes=passes,
+        epistemic_advisory=advisory,
     )
 
     if result.has_critical:

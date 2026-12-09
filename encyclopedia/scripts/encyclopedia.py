@@ -186,7 +186,9 @@ class ErrorCode(Enum):
     INTERNAL_ERROR = 4
 
 
-REPO_HINT_PATTERN = re.compile(r'repo:([a-zA-Z0-9_.\-]+(?:/[a-zA-Z0-9_.\-]+)?)')
+REPO_HINT_PATTERN = re.compile(
+    r"(?:^|(?<=\s))repo:([a-zA-Z_][a-zA-Z0-9_.\-]*(?:/[a-zA-Z0-9_.\-]+)?)(?=$|\s)"
+)
 TRUTHY = {"1", "true", "yes", "on"}
 
 # ---------------------------------------------------------------------------
@@ -929,12 +931,20 @@ def _query_local_corpus_scoped(
     limit: int,
     repo_hint: str | None = None,
 ) -> list[SearchResult]:
-    """Search local_corpus (off the event loop), scoped strictly to ``repo_hint`` when provided."""
+    """Search local_corpus (off the event loop), scoped strictly to ``repo_hint`` when provided.
+
+    Returns ``[]`` rather than raising when ``repo_hint`` is unindexed or
+    ambiguous across multiple owners (so caller typos never trip the shared
+    ``local_corpus`` circuit breaker or leak another owner's files).
+    """
     if not repo_hint:
         return query_local_corpus(query, limit=limit)
     matched_roots = _resolve_local_corpus_roots(repo_hint)
     if not matched_roots:
-        raise LookupError(f"Repository '{repo_hint}' is not indexed in local_corpus")
+        return []
+    # Reject ambiguous single-component repo:name hints that match multiple owners
+    if "/" not in repo_hint.removeprefix("repo:") and len(matched_roots) > 1:
+        return []
     combined: list[SearchResult] = []
     for root in matched_roots:
         combined.extend(query_local_corpus(query, limit=limit, root=root))

@@ -181,41 +181,61 @@ def compute_handler_posteriors(
             if "feedback_signals" in tables:
                 for h in allowed_tuple:
                     if has_execs:
-                        rows = conn.execute(
-                            """
-                            SELECT f.source, f.signal_type, f.weight, f.timestamp
-                            FROM feedback_signals f
-                            WHERE f.source = ?
-                              AND NOT EXISTS (
-                                  SELECT 1
-                                  FROM step_executions se
-                                  WHERE se.status != 'pending'
-                                    AND se.handler = f.source
-                                    AND json_valid(f.context_json)
-                                    AND se.plan_id = json_extract(f.context_json, '$.plan_id')
-                                    AND se.step_id = json_extract(f.context_json, '$.step_id')
-                                    AND (
-                                        (
-                                            se.status = 'success'
-                                            AND se.postcondition_ok = 1
-                                            AND se.taint_flagged = 0
-                                            AND LOWER(f.signal_type) = 'useful'
-                                        )
-                                        OR (
+                        try:
+                            rows = conn.execute(
+                                """
+                                SELECT f.source, f.signal_type, f.weight, f.timestamp
+                                FROM feedback_signals f
+                                WHERE f.source = ?
+                                  AND NOT EXISTS (
+                                      SELECT 1
+                                      FROM step_executions se
+                                      WHERE se.status != 'pending'
+                                        AND se.handler = f.source
+                                        AND se.plan_id = CASE
+                                            WHEN json_valid(f.context_json)
+                                            THEN CAST(json_extract(f.context_json, '$.plan_id') AS TEXT)
+                                            ELSE NULL
+                                        END
+                                        AND se.step_id = CASE
+                                            WHEN json_valid(f.context_json)
+                                            THEN CAST(json_extract(f.context_json, '$.step_id') AS TEXT)
+                                            ELSE NULL
+                                        END
+                                        AND (
                                             (
-                                                se.status != 'success'
-                                                OR se.postcondition_ok = 0
-                                                OR se.taint_flagged = 1
+                                                se.status = 'success'
+                                                AND se.postcondition_ok = 1
+                                                AND se.taint_flagged = 0
+                                                AND LOWER(f.signal_type) = 'useful'
                                             )
-                                            AND LOWER(f.signal_type) = 'not_useful'
+                                            OR (
+                                                (
+                                                    se.status != 'success'
+                                                    OR se.postcondition_ok = 0
+                                                    OR se.taint_flagged = 1
+                                                )
+                                                AND LOWER(f.signal_type) = 'not_useful'
+                                            )
                                         )
-                                    )
-                              )
-                            ORDER BY f.id DESC
-                            LIMIT ?
-                            """,
-                            (h, window_limit),
-                        ).fetchall()
+                                  )
+                                ORDER BY f.id DESC
+                                LIMIT ?
+                                """,
+                                (h, window_limit),
+                            ).fetchall()
+                        except sqlite3.OperationalError:
+                            # Fallback for SQLite builds without JSON1
+                            rows = conn.execute(
+                                """
+                                SELECT source, signal_type, weight, timestamp
+                                FROM feedback_signals
+                                WHERE source = ?
+                                ORDER BY id DESC
+                                LIMIT ?
+                                """,
+                                (h, window_limit),
+                            ).fetchall()
                     else:
                         rows = conn.execute(
                             """

@@ -187,12 +187,27 @@ class TestLocalCorpusHardening:
         assert [r["url"] for r in cached_a["results"]] == [str((repo_a / "a.py").resolve())]
         assert [r["url"] for r in cached_b["results"]] == [str((repo_b / "b.py").resolve())]
         assert seen_cache_types[0] != seen_cache_types[1]
+        stored_types = {qt for _, qt in stub_cache._store}
+        assert len(stored_types) == 2
+        assert any("owner/alpha" in qt for qt in stored_types)
+        assert any("owner/beta" in qt for qt in stored_types)
 
-        # Unindexed repository hint must NOT fall back to searching unrelated roots
-        res_missing = await _enc.execute_search(
-            "repo:owner/nonexistent florp_unique_token",
+        # URL ports (http://repo:8080) and incomplete hints (repo:owner/) must NOT match
+        assert _enc.extract_repo_hint("http://repo:8080 endpoint")[0] is None
+        assert _enc.extract_repo_hint("repo:owner/ florp")[0] is None
+
+        # Unindexed repository hints return [] and must NOT trip the local_corpus circuit breaker
+        for _ in range(4):
+            res_missing = await _enc.execute_search(
+                "repo:owner/nonexistent florp_unique_token",
+                sources=["local_corpus"],
+                limit=5,
+            )
+            assert res_missing.get("results", []) == []
+        res_after = await _enc.execute_search(
+            "repo:owner/alpha florp_unique_token",
             sources=["local_corpus"],
             limit=5,
         )
-        assert res_missing.get("results", []) == []
+        assert [r["url"] for r in res_after["results"]] == [str((repo_a / "a.py").resolve())]
         StateStore.reset()

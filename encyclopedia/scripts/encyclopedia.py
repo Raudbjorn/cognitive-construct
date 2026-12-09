@@ -905,6 +905,35 @@ def query_local_corpus(
     return results
 
 
+def _resolve_local_corpus_roots(repo_hint: str) -> list[str]:
+    """Resolve a ``repo:owner/name`` (or ``repo:name``) hint to matching indexed roots."""
+    from shared.state_store import StateStore
+
+    hint_parts = tuple(p.lower() for p in Path(repo_hint.strip("/")).parts if p)
+    if not hint_parts:
+        return []
+    matched: list[str] = []
+    for entry in StateStore.get_instance().list_local_roots():
+        root = str(entry.get("root") or "")
+        root_parts = tuple(p.lower() for p in Path(root).parts if p)
+        if len(root_parts) >= len(hint_parts) and root_parts[-len(hint_parts):] == hint_parts:
+            matched.append(root)
+    return matched
+
+
+def _query_local_corpus_roots(
+    query: str,
+    limit: int,
+    roots: list[str],
+) -> list[SearchResult]:
+    """Query local_corpus restricted strictly to ``roots``."""
+    combined: list[SearchResult] = []
+    for root in roots:
+        combined.extend(query_local_corpus(query, limit=limit, root=root))
+    combined.sort(key=lambda r: r.relevance, reverse=True)
+    return combined[:limit]
+
+
 # ---------------------------------------------------------------------------
 # Main Query Orchestration
 # ---------------------------------------------------------------------------
@@ -1116,7 +1145,20 @@ async def execute_search(
         elif source == "searxng":
             coro = query_searxng(keyword_query, creds)
         elif source == "local_corpus":
-            coro = asyncio.to_thread(query_local_corpus, effective_query, limit * 2)
+            if repo_hint:
+                matched_roots = _resolve_local_corpus_roots(repo_hint)
+                if not matched_roots:
+                    degradation.add_error(
+                        "local_corpus",
+                        f"Repository '{repo_hint}' is not indexed in local_corpus",
+                        is_optional_source("local_corpus"),
+                    )
+                    continue
+                coro = asyncio.to_thread(
+                    _query_local_corpus_roots, effective_query, limit * 2, matched_roots
+                )
+            else:
+                coro = asyncio.to_thread(query_local_corpus, effective_query, limit * 2)
         else:
             continue
         task = asyncio.create_task(run_source_task(source, coro))

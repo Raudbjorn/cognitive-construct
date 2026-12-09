@@ -497,12 +497,13 @@ def _docstring_new_lines(
     node = _symbol_node(lines, location)
     if node is None or not getattr(node, "body", None):
         return None
-    text = replacement
+    text = replacement.replace("\\", "\\\\")
     quote = next((q for q in ('"""', "'''") if q not in text), None)
     if quote is None:
         quote = '"""'
-        text = text.replace('"""', "")
-
+        text = text.replace('"""', r'\"\"\"')
+    if text.endswith(quote[0]):
+        text = text[:-1] + "\\" + text[-1]
     def _format_doc_lines(head: str, tail: str, cont_indent: str) -> list[str]:
         parts = f"{quote}{text}{quote}".splitlines()
         if len(parts) == 1:

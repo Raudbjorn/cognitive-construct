@@ -331,3 +331,53 @@ class TestDiscreteEFEAndRule5Monotonicity:
         md = render_iam_markdown(snap)
         assert "Epistemic Reliability Posteriors (Beta-Bernoulli)" in md
         assert "`code_edit`" in md
+
+    def test_step_executions_deduplicate_automatic_feedback_by_plan_and_step(
+        self, tmp_path: Path
+    ) -> None:
+        from shared.state_store import StateStore
+
+        db = tmp_path / "dedup_epistemic.db"
+        store = StateStore(db)
+        for i in range(2):
+            plan_id = f"p-{i}"
+            step_id = "s1"
+            ts = f"2026-12-09T10:0{i}:00+00:00"
+            store.record_step_execution({
+                "effect_id": f"eff-{i}",
+                "plan_id": plan_id,
+                "step_id": step_id,
+                "handler": "code_edit",
+                "action": "edit x",
+                "status": "error",
+                "committed": False,
+                "postcondition_ok": False,
+                "taint_flagged": False,
+                "duration_ms": 10,
+                "output_summary": "failed",
+                "updated_at": ts,
+            })
+            store.record_feedback_signal({
+                "event_id": f"ev-{i}",
+                "signal_type": "not_useful",
+                "source": "code_edit",
+                "weight": 1.0,
+                "context": {"plan_id": plan_id, "step_id": step_id, "action": "edit x"},
+                "timestamp": ts,
+            })
+        # Also add one genuinely independent manual feedback row (no matching execution)
+        store.record_feedback_signal({
+            "event_id": "ev-manual",
+            "signal_type": "useful",
+            "source": "code_edit",
+            "weight": 1.0,
+            "context": {"note": "manual"},
+            "timestamp": "2026-12-09T10:05:00+00:00",
+        })
+
+        posteriors = compute_handler_posteriors(db_path=db, decay=0.95)
+        p = posteriors["code_edit"]
+        # Exactly 3 unique observations (2 failed executions + 1 independent feedback), NOT 5
+        expected_eff = 1.0 + 0.95 + 0.95**2
+        assert abs(p.effective_samples - expected_eff) < 1e-3
+        assert p.effective_samples < 3.0

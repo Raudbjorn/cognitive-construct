@@ -179,6 +179,22 @@ class TestAstDocstringAndSymbolExtraction:
             tree = ast.parse("\n".join(new_lines))
             assert ast.get_docstring(tree.body[0]) == "First line.\nSecond line."
 
+    def test_docstring_replacement_escapes_backslashes_and_quotes(self) -> None:
+        src = 'def load():\n    """Old."""\n    return 1\n'
+        lines = src.splitlines()
+        loc = {"start_line": 1, "end_line": 3}
+        for sample in (
+            r"Read C:\users\file",
+            r"Keep literal \n and \t escapes",
+            "Ends with backslash\\",
+            'Ends with quote"',
+            'Contains """ and \'\'\' together',
+        ):
+            updated = _volition._docstring_new_lines(lines, loc, sample)
+            assert updated is not None
+            tree = ast.parse("\n".join(updated))
+            assert ast.get_docstring(tree.body[0]) == sample
+
     def test_unicode_subjects_pass_information_completeness(self) -> None:
         jp = _classify.assess_information_completeness("llm_call", "explain 日本語")
         ru = _classify.assess_information_completeness("web_search", "search Настройка сервера")

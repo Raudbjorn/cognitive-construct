@@ -221,10 +221,11 @@ competing with a host LLM on prose reasoning. Instead, ship a two-layer architec
    provider; with no key it exits `78` (`configuration_required` JSON on `stdout`). Only
    `validate` and `demo` are offline; `plan` should be documented strictly as an optional
    LLM adapter.
-2. **`model2vec` is a base dependency in `pyproject.toml` but absent from the default venv**,
-   so every skill degrades to lexical/FTS5 until the venv is re-synced. Both SPECs now state
-   the measured 29,528×256 F32 footprint (`30,236,760 B`, ~29 MB) and mark `encyclopedia`
-   NFR-9 and `volition` NFR-7 not met.
+2. **`model2vec` is an optional extra (`[project.optional-dependencies].embeddings` in
+   `pyproject.toml`)**, so default installs run on the zero-extra lexical/FTS5/TF-IDF path
+   until `uv sync --extra embeddings` is enabled. Both SPECs state the measured 29,528×256
+   F32 footprint (`30,236,760 B`, ~29 MB) and mark `encyclopedia` NFR-9 and `volition` NFR-7
+   not met.
 
 **Resolved during this work:**
 

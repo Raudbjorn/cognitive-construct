@@ -5,7 +5,7 @@ version: 7.0.0
 license: MIT
 metadata:
   phase: 7
-  dependencies: python>=3.12, httpx, pydantic, model2vec
+  dependencies: python>=3.12, httpx, numpy, pydantic (optional: model2vec)
 ---
 
 # Volition: The Will to Act

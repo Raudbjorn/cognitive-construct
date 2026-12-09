@@ -412,6 +412,28 @@ async def _run_single_step(
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
 
+    def _ledger_error_result(exc: sqlite3.OperationalError) -> tuple[dict[str, Any], str]:
+        low = str(exc).lower()
+        if "locked" in low or "busy" in low:
+            return (
+                {
+                    "status": "error",
+                    "message": f"Execution ledger lock contention on '{effect_id}': {exc}",
+                    "code": "LEDGER_CONTENTION",
+                    "effect_id": effect_id,
+                },
+                "ledger_contention",
+            )
+        return (
+            {
+                "status": "error",
+                "message": f"Execution ledger error on '{effect_id}': {exc}",
+                "code": "LEDGER_ERROR",
+                "effect_id": effect_id,
+            },
+            "ledger_error",
+        )
+
     if state_store is not None and not skip_idempotency:
         h_cfg = get_handler(active_handler)
         is_irreversible = h_cfg is not None and h_cfg.reversibility == "irreversible"
@@ -422,17 +444,12 @@ async def _run_single_step(
                 block_pending=is_irreversible,
             )
         except sqlite3.OperationalError as exc:
-            contention_result: dict[str, Any] = {
-                "status": "error",
-                "message": f"Execution ledger lock contention on '{effect_id}': {exc}",
-                "code": "LEDGER_CONTENTION",
-                "effect_id": effect_id,
-            }
+            err_res, err_reason = _ledger_error_result(exc)
             return (
-                contention_result,
+                err_res,
                 [],
                 False,
-                "ledger_contention",
+                err_reason,
                 pre_hash,
                 pre_hash,
                 int((time.perf_counter() - t0) * 1000),
@@ -523,17 +540,12 @@ async def _run_single_step(
         try:
             state_store.record_step_execution(pending_record)
         except sqlite3.OperationalError as exc:
-            contention_result = {
-                "status": "error",
-                "message": f"Execution ledger lock contention on '{effect_id}': {exc}",
-                "code": "LEDGER_CONTENTION",
-                "effect_id": effect_id,
-            }
+            err_res, err_reason = _ledger_error_result(exc)
             return (
-                contention_result,
+                err_res,
                 [],
                 False,
-                "ledger_contention",
+                err_reason,
                 pre_hash,
                 pre_hash,
                 int((time.perf_counter() - t0) * 1000),
@@ -660,19 +672,35 @@ async def execute_plan(
 
     latest_committed_post: dict[str, str] = {}
     if state_store is not None:
-        for s in ordered_steps:
-            tp = s.inputs.get("target_path") or s.inputs.get("file")
-            if not tp:
-                continue
-            rec = state_store.get_step_execution(step_effect_ids[s.step_id])
-            if (
-                rec
-                and rec.get("committed")
-                and rec.get("postcondition_ok")
-                and rec.get("post_state_hash") is not None
-            ):
-                latest_committed_post[str(Path(str(tp)).resolve())] = rec["post_state_hash"]
-
+        try:
+            for s in ordered_steps:
+                tp = s.inputs.get("target_path") or s.inputs.get("file")
+                if not tp:
+                    continue
+                rec = state_store.get_step_execution(step_effect_ids[s.step_id])
+                if (
+                    rec
+                    and rec.get("committed")
+                    and rec.get("postcondition_ok")
+                    and rec.get("post_state_hash") is not None
+                ):
+                    latest_committed_post[str(Path(str(tp)).resolve())] = rec["post_state_hash"]
+        except sqlite3.OperationalError as exc:
+            first_step = ordered_steps[0] if ordered_steps else None
+            low = str(exc).lower()
+            code = "LEDGER_CONTENTION" if ("locked" in low or "busy" in low) else "LEDGER_ERROR"
+            err_outcome = ActionOutcome(
+                plan_id=plan.plan_id,
+                step_id=first_step.step_id if first_step is not None else "plan",
+                handler=first_step.handler if first_step is not None else "plan",
+                status="error",
+                duration_ms=0,
+                output_summary=f"Execution ledger read failed: {exc}",
+                data={"status": "error", "code": code, "message": str(exc)},
+            )
+            _audit_outcome(err_outcome)
+            _audit_plan(plan, status="failed")
+            return [err_outcome]
     for step in ordered_steps:
         resolved = resolve_inputs(step.inputs, step_outputs)
         effect_id = step_effect_ids[step.step_id]
@@ -906,24 +934,37 @@ async def execute_plan(
             "PENDING_IRREVERSIBLE_EFFECT",
             "STALE_STATE_CONFLICT",
             "LEDGER_CONTENTION",
+            "LEDGER_ERROR",
         ):
-            state_store.record_step_execution({
-                "effect_id": effect_id,
-                "plan_id": plan.plan_id,
-                "step_id": step.step_id,
-                "handler": step.handler,
-                "action": step.action,
-                "pre_state_hash": pre_hash,
-                "post_state_hash": post_hash,
-                "status": "success" if is_success else "error",
-                "committed": is_success,
-                "postcondition_ok": post_ok,
-                "taint_flagged": taint_flagged,
-                "duration_ms": duration_ms,
-                "output_summary": result.get("summary", result.get("message", ""))[:500],
-                "output_data": result,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            })
+            try:
+                state_store.record_step_execution({
+                    "effect_id": effect_id,
+                    "plan_id": plan.plan_id,
+                    "step_id": step.step_id,
+                    "handler": step.handler,
+                    "action": step.action,
+                    "pre_state_hash": pre_hash,
+                    "post_state_hash": post_hash,
+                    "status": "success" if is_success else "error",
+                    "committed": is_success,
+                    "postcondition_ok": post_ok,
+                    "taint_flagged": taint_flagged,
+                    "duration_ms": duration_ms,
+                    "output_summary": result.get("summary", result.get("message", ""))[:500],
+                    "output_data": result,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                })
+            except sqlite3.OperationalError as exc:
+                low = str(exc).lower()
+                err_code = "LEDGER_CONTENTION" if ("locked" in low or "busy" in low) else "LEDGER_ERROR"
+                is_success = False
+                post_ok = False
+                result = {
+                    "status": "error",
+                    "code": err_code,
+                    "message": f"Failed to persist step execution for '{effect_id}': {exc}",
+                    "effect_id": effect_id,
+                }
 
         # Persist verified read-step facts into EDGAR FactLedger
         if is_success:

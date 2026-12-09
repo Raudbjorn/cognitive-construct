@@ -186,7 +186,9 @@ class RecoveryController:
 
         Hard safety invariants (Constitution Rule 6 + Safe Continuation):
         1. ``irreversible`` steps ALWAYS trigger ``HARD_ABORT``.
-        2. ``STALE_STATE_CONFLICT`` ALWAYS triggers ``HARD_ABORT`` (caller must re-read state).
+        2. ``STALE_STATE_CONFLICT``, ``LEDGER_CONTENTION``, and ``LEDGER_ERROR``
+           ALWAYS trigger ``HARD_ABORT`` (caller must re-read state or resolve
+           ledger contention before retrying).
         3. Exhausted budget ALWAYS triggers ``HARD_ABORT``.
         """
         # Record failing tuple in TabuList so we never blindly repeat it
@@ -201,16 +203,16 @@ class RecoveryController:
                 remaining_budget=self.remaining_budget,
             )
 
-        if error_code in ("STALE_STATE_CONFLICT", "LEDGER_CONTENTION"):
-            diag = (
-                "Optimistic concurrency conflict; re-read authoritative target state before retrying"
-                if error_code == "STALE_STATE_CONFLICT"
-                else "Execution ledger lock contention; aborting recovery instead of retrying against locked ledger"
-            )
+        if error_code in ("STALE_STATE_CONFLICT", "LEDGER_CONTENTION", "LEDGER_ERROR"):
+            diag_map = {
+                "STALE_STATE_CONFLICT": "Optimistic concurrency conflict; re-read authoritative target state before retrying",
+                "LEDGER_CONTENTION": "Execution ledger lock contention; aborting recovery instead of retrying against locked ledger",
+                "LEDGER_ERROR": "Execution ledger persistence error; aborting recovery until ledger health is restored",
+            }
             return RecoveryDecision(
                 mode=RecoveryMode.HARD_ABORT,
                 target_step_ids=(failed_step.step_id,),
-                diagnosis=diag,
+                diagnosis=diag_map[error_code],
                 preserved_facts_count=preserved_facts_count,
                 remaining_budget=self.remaining_budget,
             )

@@ -431,6 +431,18 @@ class TestExecutorAndRecoveryHardening:
         assert outcomes[0].status == "error"
         assert outcomes[0].data.get("code") == "LEDGER_CONTENTION"
 
+        # Non-lock OperationalError must classify as LEDGER_ERROR rather than LEDGER_CONTENTION
+        def _corrupt(*args: Any, **kwargs: Any) -> Any:
+            raise sqlite3.OperationalError("no such table: step_executions")
+
+        monkeypatch.setattr(StateStore, "claim_step_execution", _corrupt)
+        outcomes_err = await _executor.execute_plan(
+            plan, persist_effects=True, db_path=db, recovery_budget=2
+        )
+        assert called == 0
+        assert outcomes_err[0].status == "error"
+        assert outcomes_err[0].data.get("code") == "LEDGER_ERROR"
+
     @pytest.mark.asyncio
     async def test_idempotent_replay_restores_output_and_checks_live_post_state(
         self, tmp_path: Path

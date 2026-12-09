@@ -569,7 +569,7 @@ async def execute_plan(
 
     for step in ordered_steps:
         resolved = resolve_inputs(step.inputs, step_outputs)
-        effect_id = compute_effect_id(plan.plan_id, step, resolved)
+        effect_id = compute_effect_id(plan.plan_id, step)
 
         result, attempted_fallbacks, post_ok, taint_reason, pre_hash, post_hash, duration_ms = (
             await _run_single_step(
@@ -648,7 +648,7 @@ async def execute_plan(
                         "recovery_diagnosis": decision.diagnosis,
                         "preserved_facts": fact_ledger.facts_for_summary(),
                     }
-                    anc_eff_id = compute_effect_id(plan.plan_id, anc_step, anc_resolved)
+                    anc_eff_id = compute_effect_id(plan.plan_id, anc_step)
                     anc_res, _, anc_ok, _, anc_pre, anc_post, anc_ms = await _run_single_step(
                         plan,
                         anc_step,
@@ -708,7 +708,7 @@ async def execute_plan(
                             rollback_ok = False
                             break
                         cand_resolved = resolve_inputs(cand.inputs, step_outputs)
-                        cand_eff_id = compute_effect_id(plan.plan_id, cand, cand_resolved)
+                        cand_eff_id = compute_effect_id(plan.plan_id, cand)
                         cand_res, _, cand_ok, _, cand_pre, cand_post, cand_ms = await _run_single_step(
                             plan,
                             cand,

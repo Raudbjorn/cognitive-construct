@@ -247,19 +247,27 @@ class TestExecutorAndRecoveryHardening:
         first = await _executor.execute_plan(plan, persist_effects=True, db_path=db)
         assert first[0].status == "success" and first[1].status == "error"
 
-        # Second run replays s1 with full restored `token` so s2 receives "v2"
+        # Second run replays s1 with full restored `token` so s2 receives "v2" and commits
         second = await _executor.execute_plan(plan, persist_effects=True, db_path=db)
         assert calls["s1"] == 1
+        assert calls["s2"] == 2
         assert second[0].data.get("idempotent_replay") is True
         assert second[0].data.get("token") == "v2"
         assert second[1].status == "success"
         assert isinstance(seen_by_s2[-1], dict) and seen_by_s2[-1].get("token") == "v2"
 
+        # Third run replays BOTH committed steps with zero handler calls
+        third = await _executor.execute_plan(plan, persist_effects=True, db_path=db)
+        assert calls["s1"] == 1
+        assert calls["s2"] == 2
+        assert third[0].data.get("idempotent_replay") is True
+        assert third[1].data.get("idempotent_replay") is True
+
         # External overwrite of target must fail stale-state check instead of replaying
         target.write_text("x = 999\n", encoding="utf-8")
-        third = await _executor.execute_plan(plan, persist_effects=True, db_path=db)
-        assert third[0].status == "error"
-        assert third[0].data.get("code") == "STALE_STATE_CONFLICT"
+        fourth = await _executor.execute_plan(plan, persist_effects=True, db_path=db)
+        assert fourth[0].status == "error"
+        assert fourth[0].data.get("code") == "STALE_STATE_CONFLICT"
 
     @pytest.mark.asyncio
     async def test_dependency_rollback_skips_irreversible_ancestor(self, tmp_path: Path) -> None:

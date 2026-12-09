@@ -13,7 +13,7 @@ import shutil
 
 from PIL import Image, ImageFilter
 
-SRC = pathlib.Path("/home/svnbjrn/Downloads/designs")  # optional external source art
+SRC = pathlib.Path.home() / "Downloads" / "designs"  # optional external source art
 DST = pathlib.Path(__file__).resolve().parent
 DST.mkdir(parents=True, exist_ok=True)
 

@@ -201,15 +201,19 @@ class RecoveryController:
                 remaining_budget=self.remaining_budget,
             )
 
-        if error_code == "STALE_STATE_CONFLICT":
+        if error_code in ("STALE_STATE_CONFLICT", "LEDGER_CONTENTION"):
+            diag = (
+                "Optimistic concurrency conflict; re-read authoritative target state before retrying"
+                if error_code == "STALE_STATE_CONFLICT"
+                else "Execution ledger lock contention; aborting recovery instead of retrying against locked ledger"
+            )
             return RecoveryDecision(
                 mode=RecoveryMode.HARD_ABORT,
                 target_step_ids=(failed_step.step_id,),
-                diagnosis="Optimistic concurrency conflict; re-read authoritative target state before retrying",
+                diagnosis=diag,
                 preserved_facts_count=preserved_facts_count,
                 remaining_budget=self.remaining_budget,
             )
-
         if self.remaining_budget <= 0:
             return RecoveryDecision(
                 mode=RecoveryMode.HARD_ABORT,

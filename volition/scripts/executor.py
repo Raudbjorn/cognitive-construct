@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import sys
 import time
 from dataclasses import asdict
@@ -414,11 +415,28 @@ async def _run_single_step(
     if state_store is not None and not skip_idempotency:
         h_cfg = get_handler(active_handler)
         is_irreversible = h_cfg is not None and h_cfg.reversibility == "irreversible"
-        claimed, prior_exec = state_store.claim_step_execution(
-            pending_record,
-            allow_claim=expected_pre_ok,
-            block_pending=is_irreversible,
-        )
+        try:
+            claimed, prior_exec = state_store.claim_step_execution(
+                pending_record,
+                allow_claim=expected_pre_ok,
+                block_pending=is_irreversible,
+            )
+        except sqlite3.OperationalError as exc:
+            contention_result: dict[str, Any] = {
+                "status": "error",
+                "message": f"Execution ledger lock contention on '{effect_id}': {exc}",
+                "code": "LEDGER_CONTENTION",
+                "effect_id": effect_id,
+            }
+            return (
+                contention_result,
+                [],
+                False,
+                "ledger_contention",
+                pre_hash,
+                pre_hash,
+                int((time.perf_counter() - t0) * 1000),
+            )
         if not claimed and prior_exec is not None:
             if prior_exec.get("committed") and prior_exec.get("postcondition_ok"):
                 # Verify live target matches the latest committed post-state for this
@@ -502,7 +520,24 @@ async def _run_single_step(
         return result, [], False, "stale_state_conflict", pre_hash, pre_hash, int((time.perf_counter() - t0) * 1000)
 
     if state_store is not None and skip_idempotency:
-        state_store.record_step_execution(pending_record)
+        try:
+            state_store.record_step_execution(pending_record)
+        except sqlite3.OperationalError as exc:
+            contention_result = {
+                "status": "error",
+                "message": f"Execution ledger lock contention on '{effect_id}': {exc}",
+                "code": "LEDGER_CONTENTION",
+                "effect_id": effect_id,
+            }
+            return (
+                contention_result,
+                [],
+                False,
+                "ledger_contention",
+                pre_hash,
+                pre_hash,
+                int((time.perf_counter() - t0) * 1000),
+            )
     # Attempt primary (or override) handler
     result = await _dispatch_handler(active_handler, step.action, resolved)
 
@@ -870,6 +905,7 @@ async def execute_plan(
         if state_store is not None and result.get("code") not in (
             "PENDING_IRREVERSIBLE_EFFECT",
             "STALE_STATE_CONFLICT",
+            "LEDGER_CONTENTION",
         ):
             state_store.record_step_execution({
                 "effect_id": effect_id,

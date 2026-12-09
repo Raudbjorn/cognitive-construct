@@ -397,6 +397,41 @@ class TestExecutorAndRecoveryHardening:
         assert all(existing is not None and existing["status"] == "pending" for _, existing in losers)
 
     @pytest.mark.asyncio
+    async def test_ledger_lock_contention_returns_graceful_error_outcome(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import sqlite3
+        from shared.state_store import StateStore
+
+        _handlers.clear_registry()
+        _handlers.register_defaults()
+        called = 0
+
+        async def _dispatch(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
+            nonlocal called
+            called += 1
+            return {"status": "success"}
+
+        _handlers.get_handler("code_edit").dispatch_fn = _dispatch
+        db = tmp_path / "locked.db"
+        StateStore(db)
+
+        def _locked(*args: Any, **kwargs: Any) -> Any:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(StateStore, "claim_step_execution", _locked)
+        plan = _make_plan(
+            _planner.PlanStep(step_id="s1", handler="code_edit", action="edit mod.py"),
+            plan_id="locked-plan",
+        )
+        outcomes = await _executor.execute_plan(
+            plan, persist_effects=True, db_path=db, recovery_budget=2
+        )
+        assert called == 0
+        assert outcomes[0].status == "error"
+        assert outcomes[0].data.get("code") == "LEDGER_CONTENTION"
+
+    @pytest.mark.asyncio
     async def test_idempotent_replay_restores_output_and_checks_live_post_state(
         self, tmp_path: Path
     ) -> None:

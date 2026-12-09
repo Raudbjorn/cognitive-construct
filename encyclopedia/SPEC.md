@@ -464,8 +464,8 @@ constant (default 60), and `rankᵢ(d)` is the document's position in source
 
 | Query Type | Context7 | Exa | Perplexity | Kagi | SearXNG | local_corpus |
 |-----------|----------|-----|------------|------|---------|--------------|
-| library_docs | 0.60 | 0.40 | — | — | — | — |
-| general_search | — | 0.35 | 0.35 | 0.15 | 0.15 | — |
+| library_docs | 0.50 | 0.35 | — | — | — | 0.15 |
+| general_search | — | 0.30 | 0.30 | 0.10 | 0.10 | 0.20 |
 | code_context | — | 0.30 | — | — | — | 0.70 |
 | repository | — | — | — | — | — | 1.00 |
 

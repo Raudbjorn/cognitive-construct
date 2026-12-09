@@ -162,6 +162,29 @@ class TestAstDocstringAndSymbolExtraction:
         assert ns["foo"].__doc__ == "New doc."
         assert ns["foo"]() == 42
 
+    def test_multiline_docstring_diff_splits_physical_lines(self) -> None:
+        for label, src, loc in [
+            ("insert", "def bar():\n    return 1\n", {"start_line": 1, "end_line": 2}),
+            ("replace", 'def bar():\n    """Old."""\n    return 1\n', {"start_line": 1, "end_line": 3}),
+        ]:
+            lines = src.splitlines()
+            new_lines = _volition._docstring_new_lines(lines, loc, "First line.\nSecond line.")
+            assert new_lines is not None, label
+            assert all("\n" not in ln for ln in new_lines), label
+            diff = _volition._docstring_diff(lines, loc, "First line.\nSecond line.", "bar.py")
+            assert diff is not None
+            added = [ln for ln in diff.splitlines() if ln.startswith("+") and not ln.startswith("+++")]
+            assert any(ln == '+    """First line.' for ln in added), added
+            assert any(ln == '+    Second line."""' for ln in added), added
+            tree = ast.parse("\n".join(new_lines))
+            assert ast.get_docstring(tree.body[0]) == "First line.\nSecond line."
+
+    def test_unicode_subjects_pass_information_completeness(self) -> None:
+        jp = _classify.assess_information_completeness("llm_call", "explain 日本語")
+        ru = _classify.assess_information_completeness("web_search", "search Настройка сервера")
+        assert jp.info_complete is True
+        assert ru.info_complete is True
+
 
 class TestExecutorAndRecoveryHardening:
     def test_compute_effect_id_incorporates_inputs(self) -> None:
@@ -239,6 +262,139 @@ class TestExecutorAndRecoveryHardening:
         assert outcomes2[0].status == "error"
         assert outcomes2[0].data.get("code") == "PENDING_IRREVERSIBLE_EFFECT"
         assert StateStore(db).get_step_execution(eff)["status"] == "pending"
+
+    def test_concurrent_workers_claim_pending_irreversible_effect_atomically(
+        self, tmp_path: Path
+    ) -> None:
+        import asyncio
+        import threading
+
+        _handlers.clear_registry()
+        _handlers.register_defaults()
+        entered = threading.Event()
+        release = threading.Event()
+        dispatches = 0
+        lock = threading.Lock()
+
+        async def _slow_security(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
+            nonlocal dispatches
+            with lock:
+                dispatches += 1
+            entered.set()
+            release.wait(timeout=5.0)
+            return {"status": "success", "summary": "scanned once"}
+
+        _handlers.get_handler("security").dispatch_fn = _slow_security
+        db = tmp_path / "race.db"
+        plan = _make_plan(
+            _planner.PlanStep(step_id="s1", handler="security", action="scan 1.2.3.4"),
+            plan_id="atomic-claim-race",
+        )
+        results: list[list[Any]] = []
+
+        def _worker(wait_for_first: bool) -> None:
+            if wait_for_first:
+                assert entered.wait(timeout=5.0)
+            out = asyncio.run(_executor.execute_plan(plan, persist_effects=True, db_path=db))
+            with lock:
+                results.append(out)
+            if wait_for_first:
+                release.set()
+
+        t1 = threading.Thread(target=_worker, args=(False,))
+        t2 = threading.Thread(target=_worker, args=(True,))
+        t1.start()
+        t2.start()
+        t1.join(timeout=10.0)
+        t2.join(timeout=10.0)
+
+        assert dispatches == 1
+        assert len(results) == 2
+        statuses = sorted(r[0].status for r in results)
+        assert statuses == ["error", "success"]
+        err_out = next(r[0] for r in results if r[0].status == "error")
+        assert err_out.data.get("code") == "PENDING_IRREVERSIBLE_EFFECT"
+
+    @pytest.mark.asyncio
+    async def test_interrupted_pending_reversible_step_resumes_cleanly(
+        self, tmp_path: Path
+    ) -> None:
+        from shared.state_store import StateStore
+
+        _handlers.clear_registry()
+        _handlers.register_defaults()
+        called = 0
+
+        async def _edit(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
+            nonlocal called
+            called += 1
+            return {"status": "success", "summary": "recovered edit"}
+
+        _handlers.get_handler("code_edit").dispatch_fn = _edit
+        db = tmp_path / "state.db"
+        step = _planner.PlanStep(step_id="s1", handler="code_edit", action="edit mod.py")
+        plan = _make_plan(step, plan_id="pending-reversible")
+        eff = _executor.compute_effect_id(plan.plan_id, step)
+        StateStore(db).record_step_execution({
+            "effect_id": eff,
+            "plan_id": plan.plan_id,
+            "step_id": step.step_id,
+            "handler": "code_edit",
+            "action": step.action,
+            "status": "pending",
+            "committed": False,
+            "postcondition_ok": False,
+            "taint_flagged": False,
+            "duration_ms": 0,
+            "output_summary": "",
+            "updated_at": "2026-12-08T00:00:00Z",
+        })
+        outcomes = await _executor.execute_plan(plan, persist_effects=True, db_path=db)
+        assert called == 1
+        assert outcomes[0].status == "success"
+        assert StateStore(db).get_step_execution(eff)["committed"] is True
+
+    def test_simultaneous_barrier_claim_grants_exactly_one_worker(
+        self, tmp_path: Path
+    ) -> None:
+        import threading
+        from shared.state_store import StateStore
+
+        db = tmp_path / "barrier.db"
+        # Initialize schema before launching contenders
+        StateStore(db)
+        n_workers = 6
+        barrier = threading.Barrier(n_workers)
+        outcomes: list[tuple[bool, dict[str, Any] | None]] = []
+        lock = threading.Lock()
+
+        def _contender(idx: int) -> None:
+            store = StateStore(db)
+            record = {
+                "effect_id": "barrier-eff-1",
+                "plan_id": "barrier-plan",
+                "step_id": "s1",
+                "handler": "security",
+                "action": f"scan-{idx}",
+                "pre_state_hash": None,
+                "updated_at": "2026-12-09T00:00:00Z",
+            }
+            barrier.wait(timeout=5.0)
+            res = store.claim_step_execution(record, allow_claim=True, block_pending=True)
+            with lock:
+                outcomes.append(res)
+
+        threads = [threading.Thread(target=_contender, args=(i,)) for i in range(n_workers)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10.0)
+
+        winners = [o for o in outcomes if o[0] is True]
+        losers = [o for o in outcomes if o[0] is False]
+        assert len(winners) == 1
+        assert len(losers) == n_workers - 1
+        assert all(existing is not None and existing["status"] == "pending" for _, existing in losers)
 
     @pytest.mark.asyncio
     async def test_idempotent_replay_restores_output_and_checks_live_post_state(

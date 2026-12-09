@@ -503,6 +503,17 @@ def _docstring_new_lines(
         quote = '"""'
         text = text.replace('"""', "")
 
+    def _format_doc_lines(head: str, tail: str, cont_indent: str) -> list[str]:
+        parts = f"{quote}{text}{quote}".splitlines()
+        if len(parts) == 1:
+            return [f"{head}{parts[0]}{tail}"]
+        out = [f"{head}{parts[0]}"]
+        for mid in parts[1:-1]:
+            out.append(f"{cont_indent}{mid}" if mid else "")
+        last = parts[-1]
+        out.append(f"{cont_indent}{last}{tail}" if last else tail)
+        return out
+
     span = _docstring_span(lines, location)
     if span is None:
         first = node.body[0]
@@ -514,15 +525,21 @@ def _docstring_new_lines(
         anchor = decorators[0] if decorators else first
         body_idx = anchor.lineno - 1
         indent = " " * (len(lines[body_idx]) - len(lines[body_idx].lstrip()))
-        return lines[:body_idx] + [f"{indent}{quote}{text}{quote}"] + lines[body_idx:]
+        doc_lines = _format_doc_lines(indent, "", indent)
+        return lines[:body_idx] + doc_lines + lines[body_idx:]
     start, end = span
     first = node.body[0]
     if first.end_col_offset is None:
         return None
     head = lines[start].encode("utf-8")[: first.col_offset].decode("utf-8")
     tail = lines[end].encode("utf-8")[first.end_col_offset :].decode("utf-8")
-    updated = f"{head}{quote}{text}{quote}{tail}"
-    return lines[:start] + [updated] + lines[end + 1 :]
+    cont_indent = (
+        head
+        if not head.strip()
+        else " " * (len(lines[start]) - len(lines[start].lstrip()) + 4)
+    )
+    updated_lines = _format_doc_lines(head, tail, cont_indent)
+    return lines[:start] + updated_lines + lines[end + 1 :]
 
 def _docstring_diff(
     lines: list[str],

@@ -392,65 +392,88 @@ async def _run_single_step(
     pre_hash = _hash_file(str(target_path)) if target_path else None
     expected_pre = resolved.get("expected_pre_hash")
 
-    # Safe Continuation: idempotency & pending-effect check against durable ledger
-    if state_store is not None and not skip_idempotency:
-        prior_exec = state_store.get_step_execution(effect_id)
-        if prior_exec and prior_exec.get("committed") and prior_exec.get("postcondition_ok"):
-            # Verify live target matches the latest committed post-state for this
-            # target in the plan (accounting for later committed edits to the same file).
-            recorded_post = prior_exec.get("post_state_hash")
-            expected_post = (
-                expected_live_post_hash
-                if expected_live_post_hash is not None
-                else recorded_post
-            )
-            if expected_post is not None and target_path and pre_hash != expected_post:
-                conflict_result: dict[str, Any] = {
-                    "status": "error",
-                    "message": (
-                        f"Persisted post-state mismatch on '{target_path}': "
-                        f"expected hash {expected_post}, found {pre_hash}"
-                    ),
-                    "code": "STALE_STATE_CONFLICT",
-                    "effect_id": effect_id,
-                }
-                return (
-                    conflict_result,
-                    [],
-                    False,
-                    "stale_state_conflict",
-                    pre_hash,
-                    pre_hash,
-                    int((time.perf_counter() - t0) * 1000),
-                )
-            prior_data = prior_exec.get("output_data")
-            if isinstance(prior_data, dict):
-                replay_result: dict[str, Any] = {
-                    **prior_data,
-                    "status": "success",
-                    "summary": prior_data.get(
-                        "summary", prior_exec.get("output_summary", "idempotent replay")
-                    ),
-                    "idempotent_replay": True,
-                    "effect_id": effect_id,
-                }
-            else:
-                replay_result = {
-                    "status": "success",
-                    "summary": prior_exec.get("output_summary", "idempotent replay"),
-                    "idempotent_replay": True,
-                    "effect_id": effect_id,
-                }
-            return replay_result, [], True, None, prior_exec.get("pre_state_hash"), recorded_post, 0
+    # Safe Continuation: atomic claim / idempotency / pending-effect check against durable ledger.
+    # Only claim a new pending row when optimistic concurrency (expected_pre_hash) is satisfied.
+    expected_pre_ok = not (expected_pre and pre_hash != expected_pre)
+    pending_record = {
+        "effect_id": effect_id,
+        "plan_id": plan.plan_id,
+        "step_id": step.step_id,
+        "handler": active_handler,
+        "action": step.action,
+        "pre_state_hash": pre_hash,
+        "status": "pending",
+        "committed": False,
+        "postcondition_ok": False,
+        "taint_flagged": False,
+        "duration_ms": 0,
+        "output_summary": "",
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
 
-        if prior_exec and prior_exec.get("status") == "pending":
-            h_cfg = get_handler(active_handler)
-            if h_cfg is not None and h_cfg.reversibility == "irreversible":
+    if state_store is not None and not skip_idempotency:
+        h_cfg = get_handler(active_handler)
+        is_irreversible = h_cfg is not None and h_cfg.reversibility == "irreversible"
+        claimed, prior_exec = state_store.claim_step_execution(
+            pending_record,
+            allow_claim=expected_pre_ok,
+            block_pending=is_irreversible,
+        )
+        if not claimed and prior_exec is not None:
+            if prior_exec.get("committed") and prior_exec.get("postcondition_ok"):
+                # Verify live target matches the latest committed post-state for this
+                # target in the plan (accounting for later committed edits to the same file).
+                recorded_post = prior_exec.get("post_state_hash")
+                expected_post = (
+                    expected_live_post_hash
+                    if expected_live_post_hash is not None
+                    else recorded_post
+                )
+                if expected_post is not None and target_path and pre_hash != expected_post:
+                    conflict_result: dict[str, Any] = {
+                        "status": "error",
+                        "message": (
+                            f"Persisted post-state mismatch on '{target_path}': "
+                            f"expected hash {expected_post}, found {pre_hash}"
+                        ),
+                        "code": "STALE_STATE_CONFLICT",
+                        "effect_id": effect_id,
+                    }
+                    return (
+                        conflict_result,
+                        [],
+                        False,
+                        "stale_state_conflict",
+                        pre_hash,
+                        pre_hash,
+                        int((time.perf_counter() - t0) * 1000),
+                    )
+                prior_data = prior_exec.get("output_data")
+                if isinstance(prior_data, dict):
+                    replay_result: dict[str, Any] = {
+                        **prior_data,
+                        "status": "success",
+                        "summary": prior_data.get(
+                            "summary", prior_exec.get("output_summary", "idempotent replay")
+                        ),
+                        "idempotent_replay": True,
+                        "effect_id": effect_id,
+                    }
+                else:
+                    replay_result = {
+                        "status": "success",
+                        "summary": prior_exec.get("output_summary", "idempotent replay"),
+                        "idempotent_replay": True,
+                        "effect_id": effect_id,
+                    }
+                return replay_result, [], True, None, prior_exec.get("pre_state_hash"), recorded_post, 0
+
+            if prior_exec.get("status") == "pending" and is_irreversible:
                 pending_result: dict[str, Any] = {
                     "status": "error",
                     "message": (
                         f"Pending irreversible effect '{effect_id}' for step '{step.step_id}' "
-                        f"({active_handler}) requires manual reconciliation before redispatching"
+                        f"({active_handler}) is already claimed or awaiting reconciliation"
                     ),
                     "code": "PENDING_IRREVERSIBLE_EFFECT",
                     "effect_id": effect_id,
@@ -467,7 +490,7 @@ async def _run_single_step(
 
     # Safe Continuation: optimistic concurrency check if expected_pre_hash given
     # Reject missing/unreadable targets (pre_hash is None) when an explicit hash was expected.
-    if expected_pre and pre_hash != expected_pre:
+    if not expected_pre_ok:
         result: dict[str, Any] = {
             "status": "error",
             "message": (
@@ -477,23 +500,9 @@ async def _run_single_step(
             "code": "STALE_STATE_CONFLICT",
         }
         return result, [], False, "stale_state_conflict", pre_hash, pre_hash, int((time.perf_counter() - t0) * 1000)
-    if state_store is not None:
-        state_store.record_step_execution({
-            "effect_id": effect_id,
-            "plan_id": plan.plan_id,
-            "step_id": step.step_id,
-            "handler": active_handler,
-            "action": step.action,
-            "pre_state_hash": pre_hash,
-            "status": "pending",
-            "committed": False,
-            "postcondition_ok": False,
-            "taint_flagged": False,
-            "duration_ms": 0,
-            "output_summary": "",
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        })
 
+    if state_store is not None and skip_idempotency:
+        state_store.record_step_execution(pending_record)
     # Attempt primary (or override) handler
     result = await _dispatch_handler(active_handler, step.action, resolved)
 

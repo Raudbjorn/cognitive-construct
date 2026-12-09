@@ -58,6 +58,8 @@ description: Brief purpose  # max 200 chars, shown in discovery
 version: 1.0.0
 dependencies:               # optional; list form (see shared.validators.SkillMetadata)
   - python>=3.8
+optional_dependencies:      # optional; list form
+  - model2vec
 license: MIT                # optional
 ---
 

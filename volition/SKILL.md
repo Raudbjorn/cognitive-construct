@@ -8,7 +8,8 @@ dependencies:
   - httpx
   - numpy
   - pydantic
-  # model2vec optional — see pyproject [project.optional-dependencies].embeddings
+optional_dependencies:
+  - model2vec  # optional — see pyproject [project.optional-dependencies].embeddings
 metadata:
   phase: 7
 ---

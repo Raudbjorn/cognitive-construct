@@ -168,6 +168,7 @@ class SkillMetadata(BaseModel):
     description: str = Field(..., max_length=200)
     version: str = Field(pattern=r"^\d+\.\d+\.\d+$")
     dependencies: Optional[list[str]] = None
+    optional_dependencies: Optional[list[str]] = None
 
     @classmethod
     def parse_md(cls, content: str) -> "SkillMetadata":

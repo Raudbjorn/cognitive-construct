@@ -8,6 +8,7 @@ version: 2.1.0
 license: MIT
 dependencies:
   - memory_libsql
+optional_dependencies:
   - openmemory  # optional
 metadata:
   env_vars:

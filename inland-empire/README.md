@@ -188,7 +188,7 @@ inland-empire/
 - `memory_libsql` (included; local SQLite via stdlib `sqlite3` out of the box)
 
 ### Optional
-- `libsql` (`uv pip install "memory-libsql[libsql]"`, for remote Turso / `libsql://` URLs)
+- `libsql` (`uv pip install "./inland-empire/scripts/memory_libsql[libsql]"`, for remote Turso / `libsql://` URLs)
 - `openmemory` (included, for semantic backend)
 - `httpx` (for Mem0 API calls)
 

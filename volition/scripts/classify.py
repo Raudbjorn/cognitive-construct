@@ -661,7 +661,7 @@ _SECURITY_TARGET_RE = re.compile(
 
 def _extract_concrete_tokens(action: str) -> list[str]:
     """Return non-generic domain/identifier tokens from an action string."""
-    tokens = re.findall(r"[A-Za-z0-9_./:\-]+", action)
+    tokens = re.findall(r"[\w./:\-]+", action, flags=re.UNICODE)
     return [t for t in tokens if len(t) >= 2 and t.lower() not in _GENERIC_NOUNS]
 
 

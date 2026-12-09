@@ -514,15 +514,16 @@ def _docstring_new_lines(
         anchor = decorators[0] if decorators else first
         body_idx = anchor.lineno - 1
         indent = " " * (len(lines[body_idx]) - len(lines[body_idx].lstrip()))
-        return lines[:body_idx] + [f"{indent}{quote}{text}{quote}"] + lines[body_idx:]
+        doc_lines = f"{indent}{quote}{text}{quote}".splitlines()
+        return lines[:body_idx] + doc_lines + lines[body_idx:]
     start, end = span
     first = node.body[0]
     if first.end_col_offset is None:
         return None
     head = lines[start].encode("utf-8")[: first.col_offset].decode("utf-8")
     tail = lines[end].encode("utf-8")[first.end_col_offset :].decode("utf-8")
-    updated = f"{head}{quote}{text}{quote}{tail}"
-    return lines[:start] + [updated] + lines[end + 1 :]
+    updated_lines = f"{head}{quote}{text}{quote}{tail}".splitlines()
+    return lines[:start] + updated_lines + lines[end + 1 :]
 
 def _docstring_diff(
     lines: list[str],

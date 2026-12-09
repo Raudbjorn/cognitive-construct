@@ -524,6 +524,107 @@ class StateStore:
                 ),
             )
 
+    @staticmethod
+    def _row_to_step_execution(row: sqlite3.Row) -> dict[str, Any]:
+        output_data: dict[str, Any] | None = None
+        raw_output_json = row["output_json"] if "output_json" in row.keys() else None
+        if raw_output_json:
+            try:
+                parsed = json.loads(raw_output_json)
+                if isinstance(parsed, dict):
+                    output_data = parsed
+            except (ValueError, TypeError):
+                output_data = None
+        return {
+            "effect_id": row["effect_id"],
+            "plan_id": row["plan_id"],
+            "step_id": row["step_id"],
+            "handler": row["handler"],
+            "action": row["action"],
+            "pre_state_hash": row["pre_state_hash"],
+            "post_state_hash": row["post_state_hash"],
+            "status": row["status"],
+            "committed": bool(row["committed"]),
+            "postcondition_ok": bool(row["postcondition_ok"]),
+            "taint_flagged": bool(row["taint_flagged"]),
+            "duration_ms": int(row["duration_ms"]) if "duration_ms" in row.keys() else 0,
+            "output_summary": row["output_summary"],
+            "output_data": output_data,
+            "updated_at": row["updated_at"],
+        }
+
+    def claim_step_execution(
+        self,
+        record: dict[str, Any],
+        *,
+        allow_claim: bool = True,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Atomically inspect and claim a pending step execution under BEGIN IMMEDIATE.
+
+        Returns ``(True, None)`` only when this caller acquired the ``pending``
+        claim. Returns ``(False, existing)`` when an active ``pending`` or
+        already-``committed`` record exists (or ``(False, None)`` when
+        ``allow_claim=False`` and no blocking record exists).
+        """
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA busy_timeout=5000;")
+            conn.execute("BEGIN IMMEDIATE;")
+            row = conn.execute(
+                "SELECT * FROM step_executions WHERE effect_id = ?",
+                (str(record["effect_id"]),),
+            ).fetchone()
+            if row is not None:
+                existing = self._row_to_step_execution(row)
+                if (existing["committed"] and existing["postcondition_ok"]) or existing["status"] == "pending":
+                    conn.execute("ROLLBACK;")
+                    return False, existing
+            if not allow_claim:
+                conn.execute("ROLLBACK;")
+                return False, None
+            conn.execute(
+                """
+                INSERT INTO step_executions (
+                    effect_id, plan_id, step_id, handler, action,
+                    pre_state_hash, post_state_hash, status,
+                    committed, postcondition_ok, taint_flagged,
+                    duration_ms, output_summary, output_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL, 'pending', 0, 0, 0, 0, '', NULL, ?)
+                ON CONFLICT(effect_id) DO UPDATE SET
+                    pre_state_hash = excluded.pre_state_hash,
+                    post_state_hash = NULL,
+                    status = 'pending',
+                    committed = 0,
+                    postcondition_ok = 0,
+                    taint_flagged = 0,
+                    duration_ms = 0,
+                    output_summary = '',
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    str(record["effect_id"]),
+                    str(record["plan_id"]),
+                    str(record["step_id"]),
+                    str(record["handler"]),
+                    str(record["action"]),
+                    record.get("pre_state_hash"),
+                    str(record["updated_at"]),
+                ),
+            )
+            conn.execute("COMMIT;")
+            return True, None
+        except Exception:
+            try:
+                conn.execute("ROLLBACK;")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
     def get_step_execution(self, effect_id: str) -> dict[str, Any] | None:
         """Look up a previously recorded step execution by effect_id."""
         with self._connect() as conn:
@@ -533,32 +634,7 @@ class StateStore:
             ).fetchone()
             if not row:
                 return None
-            output_data: dict[str, Any] | None = None
-            raw_output_json = row["output_json"] if "output_json" in row.keys() else None
-            if raw_output_json:
-                try:
-                    parsed = json.loads(raw_output_json)
-                    if isinstance(parsed, dict):
-                        output_data = parsed
-                except (ValueError, TypeError):
-                    output_data = None
-            return {
-                "effect_id": row["effect_id"],
-                "plan_id": row["plan_id"],
-                "step_id": row["step_id"],
-                "handler": row["handler"],
-                "action": row["action"],
-                "pre_state_hash": row["pre_state_hash"],
-                "post_state_hash": row["post_state_hash"],
-                "status": row["status"],
-                "committed": bool(row["committed"]),
-                "postcondition_ok": bool(row["postcondition_ok"]),
-                "taint_flagged": bool(row["taint_flagged"]),
-                "duration_ms": int(row["duration_ms"]) if "duration_ms" in row.keys() else 0,
-                "output_summary": row["output_summary"],
-                "output_data": output_data,
-                "updated_at": row["updated_at"],
-            }
+            return self._row_to_step_execution(row)
 
     def get_handler_telemetry(self, window_limit: int = 200) -> dict[str, dict[str, Any]]:
         """Aggregate empirical per-handler telemetry from recent step_executions."""

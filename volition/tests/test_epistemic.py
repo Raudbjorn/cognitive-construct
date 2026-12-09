@@ -137,6 +137,29 @@ class TestBetaPosteriorsAndPollutionFiltering:
         assert post.mean_reliability < 0.40
         assert post.regime == "degraded"
 
+    def test_per_handler_window_limit_prevents_starvation(self, tmp_path: Path) -> None:
+        db = tmp_path / "starvation.db"
+        # Older code_edit history (both step_executions and feedback_signals) followed by
+        # > window_limit newer llm_call rows must NOT starve code_edit into cold_start.
+        old_code_steps = [
+            ("code_edit", "success", 1, 0, f"2026-12-01T10:{i:02d}:00+00:00") for i in range(6)
+        ]
+        new_llm_steps = [
+            ("llm_call", "success", 1, 0, f"2026-12-09T10:{i:02d}:00+00:00") for i in range(25)
+        ]
+        old_code_fb = [
+            ("code_edit", "useful", f"2026-12-01T11:{i:02d}:00+00:00") for i in range(6)
+        ]
+        new_llm_fb = [
+            ("llm_call", "useful", f"2026-12-09T11:{i:02d}:00+00:00") for i in range(25)
+        ]
+        _seed_db(db, steps=old_code_steps + new_llm_steps, feedback=old_code_fb + new_llm_fb)
+
+        posteriors = compute_handler_posteriors(db_path=db, window_limit=10)
+        assert posteriors["code_edit"].regime == "healthy"
+        assert posteriors["code_edit"].effective_samples >= 5.0
+        assert posteriors["llm_call"].regime == "healthy"
+
 
 class TestSplitConformalSets:
     def test_coverage_and_null_control_rejection(self) -> None:

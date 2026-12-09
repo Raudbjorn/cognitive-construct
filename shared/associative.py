@@ -439,7 +439,10 @@ def _compute_fiedler_vector(
     )
     l_norm = 0.5 * (l_norm + l_norm.T)
 
-    evals, evecs = np.linalg.eigh(l_norm)
+    try:
+        evals, evecs = np.linalg.eigh(l_norm)
+    except (np.linalg.LinAlgError, ValueError):
+        return np.zeros(n, dtype=np.float64)
     fiedler_col = None
     for col, ev in enumerate(evals):
         if float(ev) > 1e-9:
@@ -816,14 +819,11 @@ def compute_associative_field(
     ] = {}
     u2_list = u2.tolist()
     ppr_list = v_ppr.tolist()
-    forman_list = forman_mat.tolist()
-
     for src in seed_order:
         u2_src = u2_list[src]
-        forman_src = forman_list[src]
         for nbr_i in nbr_lists[src]:
             u2_nbr = u2_list[nbr_i]
-            fc_1 = forman_src[nbr_i]
+            fc_1 = float(forman_mat[src, nbr_i])
             fcut_1 = (u2_src * u2_nbr) < 0.0
             e1_exp = 1 if _edge_reason_of(src, nbr_i) == "explicit_relation" else 0
             if nbr_i in bridge_targets and nbr_i != src:
@@ -832,11 +832,10 @@ def compute_associative_field(
                 if prev is None or rank_key > prev[0]:
                     best_per_target[nbr_i] = (rank_key, src, None, nbr_i, fc_1, fcut_1)
 
-            forman_nbr = forman_list[nbr_i]
             for tgt_i in nbr_lists[nbr_i]:
                 if tgt_i == src or tgt_i == nbr_i or tgt_i not in bridge_targets:
                     continue
-                fc_2 = forman_nbr[tgt_i]
+                fc_2 = float(forman_mat[nbr_i, tgt_i])
                 fc = fc_1 if fc_1 <= fc_2 else fc_2
                 u2_tgt = u2_list[tgt_i]
                 fcut = fcut_1 or ((u2_nbr * u2_tgt) < 0.0) or ((u2_src * u2_tgt) < 0.0)

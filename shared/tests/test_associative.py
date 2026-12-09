@@ -256,3 +256,23 @@ class TestDualKernelParityAndScale:
         assert r1.impression == r2.impression
         assert r_off.impression is None
         assert render_impression([], []) is None
+
+    def test_fiedler_eigh_linalg_error_degrades_gracefully(self) -> None:
+        nodes = [
+            _node("a1", "Webhook timeout retries hit gateway"),
+            _node("a2", "Webhook timeout errors spike at edge"),
+            _node("b1", "Clearing batch replays envelopes"),
+            _node("c1", "Debit worker purges dedup_ledger idempotency keys"),
+            _node("d1", "Unrelated DNS healthcheck note"),
+            _node("d2", "Unrelated backup archive schedule"),
+        ]
+        edges = [
+            AssociativeEdge("a1", "a2", "associated_with"),
+            AssociativeEdge("a1", "b1", "associated_with"),
+            AssociativeEdge("b1", "c1", "associated_with"),
+        ]
+        with patch("numpy.linalg.eigh", side_effect=np.linalg.LinAlgError("no convergence")):
+            res = compute_associative_field("webhook timeout retries", nodes, edges)
+        assert res.cold_start_mode is False
+        assert len(res.orthogonal_clusters) >= 1
+        assert all(bp.fiedler_cut is False for bp in res.bridge_paths)

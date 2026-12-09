@@ -153,53 +153,54 @@ def compute_handler_posteriors(
                 row[0]
                 for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
-            placeholders = ",".join("?" * len(allowed))
             allowed_tuple = tuple(sorted(allowed))
 
             if "step_executions" in tables:
-                rows = conn.execute(
-                    f"""
-                    SELECT handler, status, postcondition_ok, taint_flagged, updated_at
-                    FROM step_executions
-                    WHERE status != 'pending' AND handler IN ({placeholders})
-                    ORDER BY updated_at DESC
-                    LIMIT ?
-                    """,
-                    (*allowed_tuple, window_limit),
-                ).fetchall()
-                for r in rows:
-                    ok = (
-                        (r["status"] == "success")
-                        and bool(r["postcondition_ok"])
-                        and (not bool(r["taint_flagged"]))
-                    )
-                    obs_by_handler[r["handler"]].append(
-                        (str(r["updated_at"] or ""), 1.0 if ok else 0.0, 0.0 if ok else 1.0)
-                    )
+                for h in allowed_tuple:
+                    rows = conn.execute(
+                        """
+                        SELECT handler, status, postcondition_ok, taint_flagged, updated_at
+                        FROM step_executions
+                        WHERE status != 'pending' AND handler = ?
+                        ORDER BY updated_at DESC
+                        LIMIT ?
+                        """,
+                        (h, window_limit),
+                    ).fetchall()
+                    for r in rows:
+                        ok = (
+                            (r["status"] == "success")
+                            and bool(r["postcondition_ok"])
+                            and (not bool(r["taint_flagged"]))
+                        )
+                        obs_by_handler[h].append(
+                            (str(r["updated_at"] or ""), 1.0 if ok else 0.0, 0.0 if ok else 1.0)
+                        )
 
             if "feedback_signals" in tables:
-                rows = conn.execute(
-                    f"""
-                    SELECT source, signal_type, weight, timestamp
-                    FROM feedback_signals
-                    WHERE source IN ({placeholders})
-                    ORDER BY id DESC
-                    LIMIT ?
-                    """,
-                    (*allowed_tuple, window_limit),
-                ).fetchall()
-                for r in rows:
-                    sig = str(r["signal_type"] or "").lower()
-                    w_sig = max(0.1, min(float(r["weight"] or 1.0), 2.0))
-                    if sig == "useful":
-                        s_w, f_w = w_sig, 0.0
-                    elif sig == "partial":
-                        s_w, f_w = 0.5 * w_sig, 0.5 * w_sig
-                    elif sig == "not_useful":
-                        s_w, f_w = 0.0, w_sig
-                    else:
-                        continue
-                    obs_by_handler[r["source"]].append((str(r["timestamp"] or ""), s_w, f_w))
+                for h in allowed_tuple:
+                    rows = conn.execute(
+                        """
+                        SELECT source, signal_type, weight, timestamp
+                        FROM feedback_signals
+                        WHERE source = ?
+                        ORDER BY id DESC
+                        LIMIT ?
+                        """,
+                        (h, window_limit),
+                    ).fetchall()
+                    for r in rows:
+                        sig = str(r["signal_type"] or "").lower()
+                        w_sig = max(0.1, min(float(r["weight"] or 1.0), 2.0))
+                        if sig == "useful":
+                            s_w, f_w = w_sig, 0.0
+                        elif sig == "partial":
+                            s_w, f_w = 0.5 * w_sig, 0.5 * w_sig
+                        elif sig == "not_useful":
+                            s_w, f_w = 0.0, w_sig
+                        else:
+                            continue
+                        obs_by_handler[h].append((str(r["timestamp"] or ""), s_w, f_w))
         finally:
             conn.close()
 

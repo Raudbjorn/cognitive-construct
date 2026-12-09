@@ -16,33 +16,34 @@ The designs live in [`assets/designs/`](assets/designs/). The per-skill crops
 
 ![Pale Circuit Software box set](assets/designs/pale-circuit-boxes.png)
 
-Four separate DOS-era boxes, one per skill, printed on aged board with a
-rubber-stamped brand line. Each box carries the skill's name in a display serif,
-a one-line promise, a **mock screenshot of the skill's actual CLI output**, a
-system-requirements block and a scannable barcode.
+Four separate 1990s DOS / early-Windows cardboard boxes, one per skill, unified
+under a strict flat-print vintage packaging system: aged cream cardboard
+(`#F5F0E6`), near-black heavy condensed all-caps display titles (`#1A1A1A`),
+thin saturated orange rules and corner icons (`#FF6B00`), and **two stacked
+vintage UI screenshot panels** per box framed by muted teal-blue title bars
+(`#2A6F8F`) over dark navy terminals with green and amber monospaced output,
+finished with DOS system requirements and a UPC barcode.
 
-| Skill | Promise | Mock UI on the box |
-|---|---|---|
-| Volition | *Keep your own counsel.* | Commitments table (`#` / COMMITMENT / STATUS / DUE) |
-| Rhetoric | *Put your case together.* | Argument tree (`Thesis`, `Claim`, `Evidence`, `Objection`, `Response`) |
-| Inland Empire | *Follow the feeling.* | Link Map (Key → Hotel / Corridor / Sea / Room) |
-| Encyclopedia | *Look it up before you forget.* | Article Browser (subject index + definition) |
+| Skill | Promise | Stacked UI panels on the box | Corner icons |
+|---|---|---|---|
+| Volition | *Keep your own counsel.* | `PREFLIGHT` (capability / commitments / info flow) + `AST DIFF PREVIEW` (`locate_only`, `applied: false`) | Plumb bob |
+| Rhetoric | *Put your case together.* | `TOULMIN PASS` (claim / warrant / qualifier) + `DUNG GROUNDED` (attack / defended / extension) | Balanced scales + crossed quills |
+| Inland Empire | *Follow the feeling.* | `SURFACE` (associative hits + local Model2Vec) + `GRAPH LEDGER` (nodes / edges / FTS5 BM25 / offline voice) | Moth + keyhole |
+| Encyclopedia | *Look it up before you forget.* | `FTS5 INDEX` (BM25 scores + `local_corpus`) + `RRF PIPELINE` (local vs optional adapters + semantic cache) | Contour mountain |
 
-**Why it is the primary direction.** It is the only one whose details are
-*true of the actual product*:
+**Why it is the primary direction.** Every detail on the box is *true of the
+actual product*:
 
-- The system requirements are a boast the repo can back up. `286 PC`, `DOS 5.0`,
-  `640 KB RAM`, `360 KB floppy` — the local core is stdlib-only, spawns no
-  subprocess, needs no API key and makes no network call. The packaging
-  literally cannot be contradicted.
-- The screenshots are the real output surfaces. The Commitments table is
-  `volition commit list`; the Argument tree is `rhetoric validate`; the Link Map
-  is the `inland_empire` memory graph; the Article Browser is
-  `encyclopedia search`.
-- The four-colour system (violet / blue / oxblood / teal) gives each skill an
-  identity that survives at favicon size, and the aged-board treatment reads as
-  *deliberately local* rather than *deliberately retro*.
-
+- The system requirements (`386 PC`, `DOS 5.0`, `4 MB RAM`, `0 API KEYS`) make
+  the zero-key, zero-subprocess, stdlib-only local core concrete — the
+  packaging cannot be contradicted.
+- Both stacked UI panels on every box reflect real shipped runtime surfaces:
+  Volition's preflight passes & `locate_only` AST diff; Rhetoric's 4-pass
+  Toulmin & Pass-2 Dung grounded extension; Inland Empire's `surface` & FTS5
+  graph ledger; Encyclopedia's `local_corpus` BM25 index & RRF fusion.
+- The unified flat-print cardboard palette (`#F5F0E6` / `#1A1A1A` / `#FF6B00` /
+  `#2A6F8F`, zero gloss or gradients) reads as *deliberately local* rather than
+  ornamental nostalgia.
 **Per-skill art:** [Volition](assets/designs/pale-circuit-volition.png) ·
 [Rhetoric](assets/designs/pale-circuit-rhetoric.png) ·
 [Inland Empire](assets/designs/pale-circuit-inland-empire.png) ·
@@ -147,9 +148,9 @@ therefore the most redundant with it — same era, same conceit, less craft.
 **Ship Pale Circuit as the identity; keep the portraits as campaign art.**
 
 Pale Circuit is the only direction whose every detail is verifiable against the
-product, and "a 640 KB RAM box that runs on your own 286" is a claim the repo
-can actually make. The portraits cost nothing to adopt alongside it and carry
-the idea where packaging cannot.
+product, and "386 PC / DOS 5.0 / 4 MB RAM / 0 API KEYS" is a claim the local
+core can actually back up. The portraits cost nothing to adopt alongside it and
+carry the idea where packaging cannot.
 
 The three photographic directions are worth keeping as art direction references
 rather than shipping states — the invented vendors are a strong flavour that

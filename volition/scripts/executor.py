@@ -412,9 +412,12 @@ async def _run_single_step(
     }
 
     if state_store is not None and not skip_idempotency:
+        h_cfg = get_handler(active_handler)
+        is_irreversible = h_cfg is not None and h_cfg.reversibility == "irreversible"
         claimed, prior_exec = state_store.claim_step_execution(
             pending_record,
             allow_claim=expected_pre_ok,
+            block_pending=is_irreversible,
         )
         if not claimed and prior_exec is not None:
             if prior_exec.get("committed") and prior_exec.get("postcondition_ok"):
@@ -465,26 +468,21 @@ async def _run_single_step(
                     }
                 return replay_result, [], True, None, prior_exec.get("pre_state_hash"), recorded_post, 0
 
-            if prior_exec.get("status") == "pending":
-                h_cfg = get_handler(active_handler)
-                is_irrev = h_cfg is not None and h_cfg.reversibility == "irreversible"
-                code = "PENDING_IRREVERSIBLE_EFFECT" if is_irrev else "PENDING_EFFECT_IN_PROGRESS"
-                taint = "pending_irreversible_effect" if is_irrev else "pending_effect_in_progress"
+            if prior_exec.get("status") == "pending" and is_irreversible:
                 pending_result: dict[str, Any] = {
                     "status": "error",
                     "message": (
-                        f"Pending {'irreversible ' if is_irrev else ''}effect '{effect_id}' "
-                        f"for step '{step.step_id}' ({active_handler}) is already claimed or "
-                        f"awaiting reconciliation"
+                        f"Pending irreversible effect '{effect_id}' for step '{step.step_id}' "
+                        f"({active_handler}) is already claimed or awaiting reconciliation"
                     ),
-                    "code": code,
+                    "code": "PENDING_IRREVERSIBLE_EFFECT",
                     "effect_id": effect_id,
                 }
                 return (
                     pending_result,
                     [],
                     False,
-                    taint,
+                    "pending_irreversible_effect",
                     pre_hash,
                     pre_hash,
                     int((time.perf_counter() - t0) * 1000),
@@ -871,7 +869,6 @@ async def execute_plan(
         # effect or stale-state conflict) so repeated resumes cannot bypass the guard.
         if state_store is not None and result.get("code") not in (
             "PENDING_IRREVERSIBLE_EFFECT",
-            "PENDING_EFFECT_IN_PROGRESS",
             "STALE_STATE_CONFLICT",
         ):
             state_store.record_step_execution({

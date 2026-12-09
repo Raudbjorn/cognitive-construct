@@ -558,13 +558,16 @@ class StateStore:
         record: dict[str, Any],
         *,
         allow_claim: bool = True,
+        block_pending: bool = True,
     ) -> tuple[bool, dict[str, Any] | None]:
         """Atomically inspect and claim a pending step execution under BEGIN IMMEDIATE.
 
         Returns ``(True, None)`` only when this caller acquired the ``pending``
-        claim. Returns ``(False, existing)`` when an active ``pending`` or
-        already-``committed`` record exists (or ``(False, None)`` when
-        ``allow_claim=False`` and no blocking record exists).
+        claim. Returns ``(False, existing)`` when an already-``committed``
+        record exists or (when ``block_pending=True``, e.g. for irreversible
+        handlers) when an unresolved ``pending`` record exists. When
+        ``block_pending=False`` (reversible/read handlers), an interrupted
+        ``pending`` row is reclaimed so resumes never wedge permanently.
         """
         conn = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
@@ -579,7 +582,9 @@ class StateStore:
             ).fetchone()
             if row is not None:
                 existing = self._row_to_step_execution(row)
-                if (existing["committed"] and existing["postcondition_ok"]) or existing["status"] == "pending":
+                is_committed = existing["committed"] and existing["postcondition_ok"]
+                is_blocked_pending = block_pending and existing["status"] == "pending"
+                if is_committed or is_blocked_pending:
                     conn.execute("ROLLBACK;")
                     return False, existing
             if not allow_claim:

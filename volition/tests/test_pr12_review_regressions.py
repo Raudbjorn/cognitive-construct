@@ -316,6 +316,45 @@ class TestExecutorAndRecoveryHardening:
         assert err_out.data.get("code") == "PENDING_IRREVERSIBLE_EFFECT"
 
     @pytest.mark.asyncio
+    async def test_interrupted_pending_reversible_step_resumes_cleanly(
+        self, tmp_path: Path
+    ) -> None:
+        from shared.state_store import StateStore
+
+        _handlers.clear_registry()
+        _handlers.register_defaults()
+        called = 0
+
+        async def _edit(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
+            nonlocal called
+            called += 1
+            return {"status": "success", "summary": "recovered edit"}
+
+        _handlers.get_handler("code_edit").dispatch_fn = _edit
+        db = tmp_path / "state.db"
+        step = _planner.PlanStep(step_id="s1", handler="code_edit", action="edit mod.py")
+        plan = _make_plan(step, plan_id="pending-reversible")
+        eff = _executor.compute_effect_id(plan.plan_id, step)
+        StateStore(db).record_step_execution({
+            "effect_id": eff,
+            "plan_id": plan.plan_id,
+            "step_id": step.step_id,
+            "handler": "code_edit",
+            "action": step.action,
+            "status": "pending",
+            "committed": False,
+            "postcondition_ok": False,
+            "taint_flagged": False,
+            "duration_ms": 0,
+            "output_summary": "",
+            "updated_at": "2026-12-08T00:00:00Z",
+        })
+        outcomes = await _executor.execute_plan(plan, persist_effects=True, db_path=db)
+        assert called == 1
+        assert outcomes[0].status == "success"
+        assert StateStore(db).get_step_execution(eff)["committed"] is True
+
+    @pytest.mark.asyncio
     async def test_idempotent_replay_restores_output_and_checks_live_post_state(
         self, tmp_path: Path
     ) -> None:

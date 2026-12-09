@@ -107,6 +107,7 @@ class TestLocalCorpusHardening:
 
         StateStore.reset()
         monkeypatch.setenv("COGNITIVE_CONSTRUCT_STATE_DIR", str(tmp_path / "state"))
+        monkeypatch.setattr(_enc, "_get_semantic_cache", lambda: None)
         repo = tmp_path / "case_repo"
         repo.mkdir()
         (repo / "Foo.py").write_text("def upper_case_marker():\n    return 'case_shared_token'\n", encoding="utf-8")
@@ -131,6 +132,7 @@ class TestLocalCorpusHardening:
 
         StateStore.reset()
         monkeypatch.setenv("COGNITIVE_CONSTRUCT_STATE_DIR", str(tmp_path / "state"))
+        monkeypatch.setattr(_enc, "_get_semantic_cache", lambda: None)
         repo_a = tmp_path / "owner" / "alpha"
         repo_b = tmp_path / "owner" / "beta"
         repo_a.mkdir(parents=True)

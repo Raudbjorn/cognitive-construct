@@ -289,37 +289,40 @@ def fit_conformal_calibrator(alpha_level: float = 0.10) -> ConformalCalibration:
         from classify import classify_intent
         from self_model import _NULL_CONTROL_ACTIONS, _PROMPT_VARIANT_SETS
 
-    aps_scores: list[float] = []
-    for expected_handler, variants in _PROMPT_VARIANT_SETS.items():
-        for text in variants:
-            res = classify_intent(text, use_feedback=False, include_conformal=False)
-            raw = [(c.handler, max(0.0, float(c.fused_score))) for c in res.candidates]
-            total = sum(v for _, v in raw)
-            if total <= 1e-12:
-                aps_scores.append(1.0)
-                continue
-            probs = sorted(((h, v / total) for h, v in raw), key=lambda kv: kv[1], reverse=True)
-            cum = 0.0
-            for h, p in probs:
-                cum += p
-                if h == expected_handler:
-                    break
-            aps_scores.append(min(1.0, cum))
-
     max_null_score = 0.0
     for null_text in _NULL_CONTROL_ACTIONS:
         res = classify_intent(null_text, use_feedback=False, include_conformal=False)
         if res.candidates:
             max_null_score = max(max_null_score, float(res.candidates[0].fused_score))
+    null_floor = max(0.25, max_null_score + 0.05)
+
+    aps_scores: list[float] = []
+    for expected_handler, variants in _PROMPT_VARIANT_SETS.items():
+        for text in variants:
+            res = classify_intent(text, use_feedback=False, include_conformal=False)
+            raw = [(c.handler, max(0.0, float(c.fused_score))) for c in res.candidates]
+            above_floor = [(h, v) for h, v in raw if v >= null_floor - 1e-12]
+            total = sum(v for _, v in above_floor)
+            if total <= 1e-12:
+                aps_scores.append(1.0)
+                continue
+            probs = sorted(((h, v / total) for h, v in above_floor), key=lambda kv: kv[1], reverse=True)
+            cum = 0.0
+            found = False
+            for h, p in probs:
+                cum += p
+                if h == expected_handler:
+                    found = True
+                    break
+            aps_scores.append(min(1.0, cum) if found else 1.0)
 
     n = len(aps_scores)
     if n == 0:
-        return ConformalCalibration(alpha_level, 1.0 - alpha_level, 0.25, 1.0, 0)
+        return ConformalCalibration(alpha_level, 1.0 - alpha_level, round(null_floor, 4), 1.0, 0)
 
     q_level = min(1.0, math.ceil((n + 1) * (1.0 - alpha_level)) / n)
     q_hat = float(np.quantile(np.asarray(aps_scores, dtype=np.float64), q_level, method="higher"))
     aps_threshold = min(q_hat, 1.0 - alpha_level)
-    null_floor = max(0.25, max_null_score + 0.05)
 
     covered = sum(1 for s in aps_scores if s <= max(q_hat, aps_threshold) + 1e-12)
     return ConformalCalibration(
@@ -340,14 +343,14 @@ def predict_conformal_set(
         return []
     cal = calibration if calibration is not None else fit_conformal_calibrator()
     raw = [(c.handler, max(0.0, float(c.fused_score))) for c in candidates]
-    max_raw = max(v for _, v in raw)
-    if max_raw < cal.null_score_floor:
+    above_floor = [(h, v) for h, v in raw if v >= cal.null_score_floor - 1e-12]
+    if not above_floor:
         return []
-    total = sum(v for _, v in raw)
+    total = sum(v for _, v in above_floor)
     if total <= 1e-12:
         return []
 
-    probs = sorted(((h, v / total) for h, v in raw if v > 0.0), key=lambda kv: kv[1], reverse=True)
+    probs = sorted(((h, v / total) for h, v in above_floor), key=lambda kv: kv[1], reverse=True)
     pred_set: list[str] = []
     cum = 0.0
     for h, p in probs:

@@ -810,9 +810,11 @@ def compute_associative_field(
     }
 
     seed_k = max(top_k, 8)
-    seed_order = [int(i) for i in np.argsort(-seed) if float(direct_scores[int(i)]) > 0.0][:seed_k]
+    seed_order = [int(i) for i in np.argsort(-seed) if float(direct_scores[int(i)]) >= 0.25][:seed_k]
     if not seed_order:
-        seed_order = [int(i) for i in np.argsort(-seed)[:seed_k]]
+        seed_order = [int(i) for i in np.argsort(-seed) if float(direct_scores[int(i)]) > 0.0][:3]
+    if not seed_order:
+        seed_order = [int(i) for i in np.argsort(-seed)[:3]]
 
     best_per_target: dict[
         int, tuple[tuple[int, int, float, float], int, int | None, int, float, bool]

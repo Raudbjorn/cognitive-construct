@@ -27,8 +27,6 @@ import json
 import os
 import re
 import sys
-import urllib.error
-import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -52,23 +50,6 @@ VERSION = "2.2.0"
 STATE_DIR_ENV = "INLAND_EMPIRE_STATE_DIR"
 DEFAULT_STATE_DIR = Path.home() / ".inland-empire"
 SESSION_FILE = "session_memory.jsonl"
-
-# Voice layer (Layer 2) — OpenAI-compatible chat completion
-VOICE_BASE_URL_ENV = "INLAND_EMPIRE_VOICE_BASE_URL"
-VOICE_MODEL_ENV = "INLAND_EMPIRE_VOICE_MODEL"
-VOICE_API_KEY_ENV = "INLAND_EMPIRE_VOICE_API_KEY"
-VOICE_DEFAULT_BASE_URL = "https://api.openai.com/v1"
-VOICE_DEFAULT_MODEL = "gpt-4o-mini"
-VOICE_MAX_TOKENS = 150
-VOICE_TEMPERATURE = 1.0
-VOICE_SYSTEM_PROMPT = (
-    "You are Inland Empire, the gut feeling. You speak in fragments, "
-    "associations, and half-formed intuitions. You do not explain or "
-    "summarize. You connect things that seem unrelated. You feel the "
-    "shape of problems before you can name them. Speak as a voice from "
-    "the subconscious \u2014 oblique, impressionistic, sometimes wrong, "
-    "always pointing at something."
-)
 
 # Content classification signals
 _CONTEXT_SIGNALS = re.compile(
@@ -225,7 +206,6 @@ class BackendConfig:
     mem0_mode: str | None = None  # "hosted" or None
     session_file: Path | None = None
     state_dir: Path = field(default_factory=Path.cwd)
-    inception_api_key: str | None = None
 
 
 def _load_env_local() -> None:
@@ -273,7 +253,6 @@ def detect_backends() -> BackendConfig:
         mem0_mode=mem0_mode,
         session_file=state_dir / SESSION_FILE,
         state_dir=state_dir,
-        inception_api_key=os.environ.get("INCEPTION_API_KEY"),
     )
 
 
@@ -405,6 +384,19 @@ class GraphBackend:
             return Ok(entries)
         except Exception as e:
             return Err(MemoryError(str(e), "SEARCH_FAILED", "graph"))
+
+    async def snapshot(self, limit: int = 500) -> Result:
+        """Fetch a bounded graph snapshot (entities, observations, relations)."""
+        if not self._client:
+            return Err(MemoryError("Not initialized", "NOT_INITIALIZED", "graph"))
+
+        try:
+            result = await self._client.get_graph_snapshot(limit=limit)
+            if result.is_err():
+                return Err(MemoryError(result.error.message, result.error.code, "graph"))
+            return Ok(result.value)
+        except Exception as e:
+            return Err(MemoryError(str(e), "QUERY_FAILED", "graph"))
 
     async def search(
         self, query: str, limit: int = 10, entity_type: str | None = None
@@ -808,120 +800,6 @@ class SessionBackend:
         """No-op for JSONL."""
 
 
-# === Voice Layer (Layer 2) ===
-
-
-class VoiceLayer:
-    """Associative voice synthesis via an OpenAI-compatible chat completion.
-
-    Generates an oblique, impressionistic reading of surfaced associations.
-    The endpoint, model, and credential are all environment-driven, so a local
-    Ollama server works as well as a hosted API. Degrades gracefully to None
-    when nothing is configured or the API is unreachable — errors are logged
-    to stderr for debuggability.
-    """
-
-    def __init__(self, api_key: str | None = None) -> None:
-        ollama_url = os.environ.get("OLLAMA_URL", "").strip()
-        cloud_key = os.environ.get(VOICE_API_KEY_ENV, "").strip() or os.environ.get(
-            "OPENAI_API_KEY", ""
-        ).strip()
-
-        if cloud_key:
-            self._base_url = os.environ.get(VOICE_BASE_URL_ENV, "").strip() or VOICE_DEFAULT_BASE_URL
-            self._model = os.environ.get(VOICE_MODEL_ENV, "").strip() or VOICE_DEFAULT_MODEL
-            self._api_key = api_key or cloud_key
-        elif ollama_url:
-            self._base_url = (
-                os.environ.get(VOICE_BASE_URL_ENV, "").strip()
-                or f"{ollama_url.rstrip('/')}/v1"
-            )
-            self._model = (
-                os.environ.get(VOICE_MODEL_ENV, "").strip()
-                or os.environ.get("OLLAMA_MODEL", "llama3.2")
-            )
-            self._api_key = api_key or "ollama"
-        else:
-            self._base_url = os.environ.get(VOICE_BASE_URL_ENV, "").strip() or VOICE_DEFAULT_BASE_URL
-            self._model = os.environ.get(VOICE_MODEL_ENV, "").strip() or VOICE_DEFAULT_MODEL
-            self._api_key = api_key or ""
-
-        self._is_available = bool(self._api_key)
-
-    @property
-    def available(self) -> bool:
-        """Whether the voice layer is configured and available."""
-        return self._is_available
-
-    @property
-    def model(self) -> str:
-        """The model identifier the voice layer will request."""
-        return self._model
-
-    @property
-    def base_url(self) -> str:
-        """The API base URL the voice layer will call."""
-        return self._base_url
-
-    async def generate(
-        self, associations: list[dict[str, Any]], context: str
-    ) -> str | None:
-        """Generate a voice reading. Returns None if unavailable or on error."""
-        if not self._is_available or not associations:
-            return None
-
-        # Cap associations to avoid oversized prompts
-        capped = associations[:15]
-        summaries = [a["summary"][:200] for a in capped]
-        numbered = " ".join(f"({i + 1}) {s}" for i, s in enumerate(summaries))
-        user_content = (
-            f"These memories surfaced: {numbered}. "
-            f"The current context is: {context}. "
-            f"What does your gut say?"
-        )
-
-        payload = json.dumps({
-            "model": self._model,
-            "messages": [
-                {"role": "system", "content": VOICE_SYSTEM_PROMPT},
-                {"role": "user", "content": user_content},
-            ],
-            "max_tokens": VOICE_MAX_TOKENS,
-            "temperature": VOICE_TEMPERATURE,
-        }).encode()
-
-        def _call() -> str | None:
-            req = urllib.request.Request(
-                f"{self._base_url}/chat/completions",
-                data=payload,
-                headers={
-                    "Authorization": f"Bearer {self._api_key}",
-                    "Content-Type": "application/json",
-                },
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    data = json.loads(resp.read())
-                    content = data["choices"][0]["message"]["content"]
-                    return content.strip() if content else None
-            except (
-                urllib.error.URLError,
-                KeyError,
-                IndexError,
-                json.JSONDecodeError,
-                OSError,
-            ) as e:
-                print(f"[WARN] VoiceLayer API call failed: {e}", file=sys.stderr)
-                return None
-
-        try:
-            return await asyncio.to_thread(_call)
-        except Exception as exc:
-            print(f"[inland-empire] voice layer error: {exc}", file=sys.stderr)
-            return None
-
-
 # === Local Semantic Ranking & Event Helpers ===
 
 
@@ -1035,7 +913,6 @@ class InlandEmpire:
         self.graph = GraphBackend(self.config)
         self.semantic = SemanticBackend(self.config)
         self.session = SessionBackend(self.config)
-        self.voice = VoiceLayer()
         self._initialized = False
         self._init_results: dict[str, Result] = {}
 
@@ -1233,15 +1110,13 @@ class InlandEmpire:
     # --- surface ---
 
     async def surface(
-        self, context: str, *, voice_enabled: bool = True
+        self, context: str, *, include_impression: bool = True
     ) -> dict[str, Any]:
         """Broad associative retrieval across all backends.
 
-        Unlike consult (which searches for specific terms), surface casts a
-        wide net looking for anything tangentially relevant to the current
-        context — combining keyword fan-out, recent memories, and local
-        semantic ranking (Model2Vec) so associative leaps work even without
-        external Mem0 credentials.
+        Combines keyword fan-out, recent memories, and the deterministic
+        Associative Field Engine (PPR + MAP DPP + Fiedler/Forman bridges) so
+        multi-hop associative leaps work 100% offline in milliseconds.
         """
         if not context or not context.strip():
             return {
@@ -1251,6 +1126,12 @@ class InlandEmpire:
             }
 
         await self._ensure_init()
+
+        from shared.associative import (
+            AssociativeEdge,
+            AssociativeNode,
+            compute_associative_field,
+        )
 
         all_entries: list[MemoryEntry] = []
         partial = False
@@ -1266,6 +1147,17 @@ class InlandEmpire:
                 partial = True
             return []
 
+        async def _query_snapshot() -> Any:
+            nonlocal partial
+            try:
+                result = await asyncio.wait_for(self.graph.snapshot(limit=500), timeout=30.0)
+                if result.is_ok():
+                    return result.value
+                partial = True
+            except (asyncio.TimeoutError, Exception):
+                partial = True
+            return None
+
         keywords = _extract_surface_keywords(context)
         tasks: list[Any] = []
 
@@ -1277,28 +1169,104 @@ class InlandEmpire:
             if self._backend_ok("session"):
                 tasks.append(_query(self.session.search(keyword, limit=10)))
 
-        # Also pull recent graph & session entries so semantic ranking can surface
-        # conceptually related memories that don't share literal keywords.
         if self._backend_ok("graph"):
             tasks.append(_query(self.graph.recent(limit=25)))
         if self._backend_ok("session"):
             tasks.append(_query(self.session.all_entries(limit=25)))
 
-        if tasks:
-            batch_results = await asyncio.gather(*tasks)
-            for entries in batch_results:
-                all_entries.extend(entries)
+        snapshot_task = _query_snapshot() if self._backend_ok("graph") else None
+        session_all_task = (
+            _query(self.session.all_entries(limit=100)) if self._backend_ok("session") else None
+        )
+
+        gather_coros: list[Any] = list(tasks)
+        snapshot_idx: int | None = None
+        session_all_idx: int | None = None
+        if snapshot_task is not None:
+            snapshot_idx = len(gather_coros)
+            gather_coros.append(snapshot_task)
+        if session_all_task is not None:
+            session_all_idx = len(gather_coros)
+            gather_coros.append(session_all_task)
+
+        gathered = await asyncio.gather(*gather_coros) if gather_coros else []
+        for idx in range(len(tasks)):
+            all_entries.extend(gathered[idx])
+
+        graph_snapshot = gathered[snapshot_idx] if snapshot_idx is not None else None
+        session_all_entries: list[MemoryEntry] = (
+            gathered[session_all_idx] if session_all_idx is not None else []
+        )
+
+        # Build deduplicated AssociativeNode / AssociativeEdge inputs for field engine
+        nodes: list[AssociativeNode] = []
+        edges: list[AssociativeEdge] = []
+        seen_norm_texts: set[str] = set()
+        node_by_id: dict[str, AssociativeNode] = {}
+
+        if graph_snapshot is not None:
+            for entity in graph_snapshot.entities:
+                for obs_idx, obs_text in enumerate(entity.observations):
+                    norm = " ".join(obs_text.strip().lower().split())
+                    if not norm or norm in seen_norm_texts:
+                        continue
+                    seen_norm_texts.add(norm)
+                    node = AssociativeNode(
+                        node_id=f"{entity.name}:{obs_idx}",
+                        entity_name=entity.name,
+                        text=obs_text,
+                        memory_type=entity.entity_type,
+                        observed_at=None,
+                    )
+                    nodes.append(node)
+                    node_by_id[node.node_id] = node
+            for rel in graph_snapshot.relations:
+                edges.append(
+                    AssociativeEdge(
+                        source=rel.source,
+                        target=rel.target,
+                        relation_type=rel.relation_type,
+                        weight=1.0,
+                    )
+                )
+
+        for s_idx, entry in enumerate(session_all_entries):
+            norm = " ".join(entry.summary.strip().lower().split())
+            if not norm or norm in seen_norm_texts:
+                continue
+            seen_norm_texts.add(norm)
+            node = AssociativeNode(
+                node_id=f"session:{s_idx}",
+                entity_name="session",
+                text=entry.summary,
+                memory_type=entry.type,
+                observed_at=entry.observed_at,
+            )
+            nodes.append(node)
+            node_by_id[node.node_id] = node
+
+        field_result = compute_associative_field(
+            context,
+            nodes,
+            edges,
+            top_k=5,
+            max_bridges=3,
+            include_impression=include_impression,
+        )
 
         # Rank semantically (or by lexical overlap fallback) and filter pure noise
         ranked = _rank_memory_entries(all_entries, context)
         filtered = [e for e in ranked if (e.score or 0.0) >= 0.15][:20]
 
-        # Semantic ranking degrades to lexical overlap when the static
-        # embedding model is unavailable — make that visible, never silent.
-        degraded_reasons = _embedding_degraded_reasons()
+        # Merge degraded reasons from embedding check and associative field engine
+        degraded_reasons = list(
+            dict.fromkeys([*_embedding_degraded_reasons(), *field_result.degraded_reasons])
+        )
         if degraded_reasons:
             partial = True
-        associations = []
+
+        associations: list[dict[str, Any]] = []
+        seen_assoc_norm: set[str] = set()
         for entry in filtered:
             score = entry.score or 0.0
             if score >= 0.65:
@@ -1308,6 +1276,8 @@ class InlandEmpire:
             else:
                 relevance = "low"
 
+            norm = " ".join(entry.summary.strip().lower().split())
+            seen_assoc_norm.add(norm)
             associations.append(
                 {
                     "summary": entry.summary,
@@ -1318,10 +1288,24 @@ class InlandEmpire:
                 }
             )
 
-        # Voice layer: generate associative reading if enabled and associations exist
-        voice: str | None = None
-        if voice_enabled and associations:
-            voice = await self.voice.generate(associations, context)
+        # Ensure multi-hop bridge targets surface in associations as well
+        cluster_ppr_by_id = {c.node_id: c.ppr_score for c in field_result.orthogonal_clusters}
+        for bp in field_result.bridge_paths:
+            norm = " ".join(bp.target_summary.strip().lower().split())
+            if norm in seen_assoc_norm:
+                continue
+            seen_assoc_norm.add(norm)
+            target_node = node_by_id.get(bp.target_id)
+            ppr_score = cluster_ppr_by_id.get(bp.target_id, 0.45)
+            associations.append(
+                {
+                    "summary": bp.target_summary,
+                    "type": target_node.memory_type if target_node else "fact",
+                    "relevance": "medium",
+                    "score": round(float(ppr_score), 4),
+                    "observed_at": target_node.observed_at if target_node else None,
+                }
+            )
 
         return {
             "status": "ok",
@@ -1329,7 +1313,7 @@ class InlandEmpire:
             "result": {
                 "context": context,
                 "associations": associations,
-                "voice": voice,
+                "field": field_result.to_dict(),
                 "partial": partial,
                 "degraded_reasons": degraded_reasons,
             },
@@ -1555,20 +1539,14 @@ class InlandEmpire:
                 "error": err.error.message if err and err.is_err() else "unknown",
             }
 
-        # Voice (Layer 2)
-        if self.voice.available:
-            backends["voice"] = {
-                "status": "available",
-                "model": self.voice.model,
-                "provider": self.voice.base_url,
-            }
-        else:
-            backends["voice"] = {
-                "status": "disabled",
-                "reason": (
-                    f"{VOICE_API_KEY_ENV} / OPENAI_API_KEY / OLLAMA_URL not set"
-                ),
-            }
+        # Associative Field Engine (deterministic local PPR+DPP+Fiedler/Forman)
+        backends["associative_field"] = {
+            "status": "available",
+            "engine": "ppr+dpp+fiedler_forman",
+            "embeddings": (
+                "model2vec" if not _embedding_degraded_reasons() else "lexical_tfidf"
+            ),
+        }
 
         return {
             "status": "ok",
@@ -1634,9 +1612,9 @@ def parse_args() -> argparse.Namespace:
     sur = sub.add_parser("surface", help="Broad associative retrieval")
     sur.add_argument("context", help="Current context to associate against")
     sur.add_argument(
-        "--no-voice",
+        "--no-impression",
         action="store_true",
-        help="Disable voice layer (skip the associative reading call)",
+        help="Omit deterministic oblique structural impression from field output",
     )
 
     # forget
@@ -1699,7 +1677,7 @@ async def main() -> int:
 
             case "surface":
                 result = await empire.surface(
-                    args.context, voice_enabled=not args.no_voice
+                    args.context, include_impression=not args.no_impression
                 )
 
             case "forget":

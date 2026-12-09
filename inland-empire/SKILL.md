@@ -19,7 +19,6 @@ metadata:
       - LIBSQL_AUTH_TOKEN
       - MEM0_API_KEY
       - POSTGRES_URL
-      - INCEPTION_API_KEY
       - INLAND_EMPIRE_STATE_DIR
 ---
 
@@ -131,19 +130,20 @@ This is the "gut feeling" command — use it when starting a new task, returning
 
 ```bash
 python3 scripts/inland_empire.py surface "refactoring the payment module"
+python3 scripts/inland_empire.py surface --no-impression "refactoring the payment module"
 ```
 
-#### Interpreting Associations
+#### Interpreting Associations & the Associative Field
 
-Surface results are **hypotheses**, not evidence. They are associative leaps that may be metaphorical, tangential, or wrong — but they point toward something your linear reasoning may have missed.
+Surface results are **hypotheses**, not evidence. Alongside `associations`, `surface` returns a deterministic `field` computed locally via Personalized PageRank, Determinantal Point Process (DPP) redundancy repulsion, and Fiedler/Forman bridge detection — zero LLM calls, running offline in milliseconds:
 
-1. **Look for the hidden thread.** Three associations that seem unrelated often share an underlying pattern. The connection between them is the signal, not any individual result.
-2. **Let associations inflect your thinking** even when the topic doesn't obviously match. A surfaced memory about DNS failures while you're debugging payments isn't noise — it's saying *"this has the shape of a resolution problem."*
-3. **Hold relevance scores lightly.** A `medium` relevance association may be the most important one. The scoring reflects semantic distance, not diagnostic value.
+1. **Follow `field.bridge_paths` across seams.** A bridge path links your surface context through an intermediate anchor to a distant memory that shares zero keywords with the prompt (`fiedler_cut: true`, negative `forman_curvature`). Check whether that distant mechanism explains the surface symptom better than repetitive surface matches.
+2. **Read `field.orthogonal_clusters` as distinct themes.** MAP DPP repels near-duplicate echoes (`repelled_redundant_count`) so each cluster represents a separate thread rather than five rewordings of the same observation.
+3. **Treat `field.impression` as an oblique structural hunch.** When non-null (default; suppress with `--no-impression`), it points across the top bridge seam and surface tension. Absorb it as a cue to inspect the bridge path rather than paraphrasing it verbatim.
 
 **Wrong:** *"Inland Empire surfaced 3 memories: [list each one with summary]."*
 
-**Right:** *"The surfaced associations share a pattern — they all involve systems that failed silently at integration boundaries. This payment refactor touches two integration boundaries."*
+**Right:** *"The bridge path connects the webhook timeout cluster through the settlement clearing anchor to a 120s dedup-ledger TTL — that distant mechanism explains the duplicate billing better than raising the edge timeout."*
 
 **Response:**
 ```json
@@ -156,22 +156,30 @@ Surface results are **hypotheses**, not evidence. They are associative leaps tha
       {
         "summary": "Payment webhook timeout issue was caused by missing retry logic",
         "type": "pattern",
-        "relevance": "high"
-      },
-      {
-        "summary": "User prefers explicit error types over generic exceptions",
-        "type": "fact",
-        "relevance": "medium"
+        "relevance": "high",
+        "score": 0.72,
+        "observed_at": null
       }
     ],
-    "voice": null,
-    "partial": false
+    "field": {
+      "engine": "ppr+dpp+fiedler_forman",
+      "orthogonal_clusters": [],
+      "bridge_paths": [],
+      "impression": "Something beneath the surface connects ...",
+      "repelled_redundant_count": 2,
+      "cold_start_mode": false,
+      "graph_nodes": 42,
+      "graph_edges": 98,
+      "explicit_edges": 34,
+      "implicit_edges": 64,
+      "compute_ms": 2.4,
+      "degraded_reasons": []
+    },
+    "partial": false,
+    "degraded_reasons": []
   }
 }
 ```
-
-The `voice` field is always present but nullable. When non-null, it carries an orthogonal reading of the associations — a gut-level interpretation that may be metaphorical, impressionistic, or oblique. It is not a summary of the data above. Treat it as one more associative signal: absorb it, don't paraphrase it.
-
 ### `forget "<query>"`
 
 Selectively remove memories. Useful for clearing stale context, correcting wrong information, or pruning noise.
@@ -205,7 +213,7 @@ python3 scripts/inland_empire.py stats
       "graph": {"status": "available", "mode": "local"},
       "semantic": {"status": "available", "mode": "hosted"},
       "session": {"status": "available", "entries": 42},
-      "voice": {"status": "available", "model": "gpt-4o-mini", "provider": "https://api.openai.com/v1"}
+      "associative_field": {"status": "available", "engine": "ppr+dpp+fiedler_forman", "embeddings": "model2vec"}
     }
   }
 }
@@ -268,7 +276,6 @@ Inland Empire integrates with other Cognitive Construct skills:
 | `LIBSQL_AUTH_TOKEN` | Remote Turso auth | (none) |
 | `MEM0_API_KEY` | Mem0 Cloud API key | (none — semantic backend disabled) |
 | `POSTGRES_URL` | Self-hosted Mem0 (reserved, not yet supported) | (none) |
-| `INCEPTION_API_KEY` | Mercury diffusion LLM key (voice layer) | (none — voice disabled) |
 | `INLAND_EMPIRE_STATE_DIR` | Storage directory override | current directory |
 
 ## Error Handling

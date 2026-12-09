@@ -91,10 +91,11 @@ python3 scripts/inland_empire.py consult "user preferences" --depth deep --type 
 
 ### `surface "<context>"`
 
-Broad associative retrieval — the "gut feeling" command. Casts a wide net across all memory types looking for anything tangentially relevant.
+Broad associative retrieval — the "gut feeling" command. Combines keyword fan-out, recent memories, and the deterministic offline Associative Field Engine (`PPR + MAP DPP + Fiedler/Forman` bridges + zero-LLM `impression`).
 
 ```bash
 python3 scripts/inland_empire.py surface "refactoring the payment module"
+python3 scripts/inland_empire.py surface --no-impression "refactoring the payment module"
 ```
 
 ### `forget`
@@ -133,7 +134,6 @@ python3 scripts/inland_empire.py stats
 | `LIBSQL_AUTH_TOKEN` | Remote Turso auth | (none) |
 | `MEM0_API_KEY` | Mem0 Cloud API key | (none — semantic disabled) |
 | `POSTGRES_URL` | Self-hosted Mem0 (reserved, not yet supported) | (none) |
-| `INCEPTION_API_KEY` | Voice layer API key (Mercury diffusion LLM) | (none — voice disabled) |
 | `INLAND_EMPIRE_STATE_DIR` | Storage directory override | current directory |
 
 ## Error Handling

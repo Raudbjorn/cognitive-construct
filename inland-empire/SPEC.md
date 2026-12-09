@@ -12,8 +12,9 @@ Construct. It unifies three storage tiers behind a single CLI interface:
   semantic memory; transparently falls back to Graph when unconfigured.
 - **Session (`context`)**: Append-only JSONL (`~/.inland-empire/session_memory.jsonl`)
   for transient, timestamped session notes.
-- **Voice Layer (Layer 2)**: Optional Mercury diffusion LLM (`INCEPTION_API_KEY`)
-  that produces oblique, impressionistic readings over surfaced associations.
+- **Associative Field Engine (`shared/associative.py`)**: Deterministic local
+  graph engine (Personalized PageRank + Fast Greedy MAP DPP + Fiedler/Forman
+  bridge detection + zero-LLM `render_impression`) running offline in milliseconds.
 
 ## 2. Core Pipeline
 
@@ -27,17 +28,17 @@ Construct. It unifies three storage tiers behind a single CLI interface:
    applicable backends concurrently via `asyncio.gather`, deduplicates, ranks
    via `shared.embeddings` (Model2Vec) with lexical overlap fallback, and emits
    `memory.consulted`.
-4. **`surface "<context>" [--no-voice]`**: Combines keyword fan-out with recent
-   graph/session memories, ranks semantically against context, assigns
-   score-calibrated `high` / `medium` / `low` relevance tiers, and optionally
-   invokes `VoiceLayer`.
+4. **`surface "<context>" [--no-impression]`**: Combines keyword fan-out, recent
+   graph/session memories, and a bounded graph snapshot (`get_graph_snapshot`)
+   fed into `compute_associative_field()`, returning score-calibrated
+   `associations` plus `field` (`orthogonal_clusters`, `bridge_paths`, and
+   deterministic `impression`).
 5. **`forget [query] [--type ...] [--before <dur>] [--dry-run]`**: Supports
    AND-filtered removal across backends and non-destructive dry-run previews.
-6. **`stats`**: Reports per-backend health, storage mode, and voice status.
+6. **`stats`**: Reports per-backend health, storage mode, and associative field engine status.
 
 ## 3. Degradation Hierarchy
 
 - Hosted Mem0 unavailable → patterns route to Graph automatically.
 - `libsql_experimental` not installed → local `file:` DB falls back to stdlib `sqlite3` (WAL mode).
-- `model2vec` not installed → local ranking falls back to lexical overlap scoring.
-- `INCEPTION_API_KEY` unset → `voice` returns `null` without failing `surface`.
+- `model2vec` not installed → local ranking and associative field similarity fall back to pure-NumPy TF-IDF (`degraded_reasons: ["model2vec_unavailable"]`).

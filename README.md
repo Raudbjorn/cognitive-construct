@@ -10,7 +10,7 @@ Four cognitive skills that extend Claude with knowledge retrieval, persistent su
 | Skill | Version | Description |
 |-------|---------|-------------|
 | [**Encyclopedia**](encyclopedia/) | v3.0 | Multi-source knowledge retrieval with QueryPipeline, RRF fusion, persistent circuit breakers, semantic cache, and source profiling |
-| [**Inland Empire**](inland-empire/) | v2.2 | Unified subconscious memory (LibSQL/SQLite graph with relations, Mem0 cloud, JSONL session) with local semantic `surface` and optional voice synthesis |
+| [**Inland Empire**](inland-empire/) | v2.2 | Unified subconscious memory (LibSQL/SQLite graph with relations, Mem0 cloud, JSONL session) with deterministic offline Associative Field Engine (`PPR + DPP + Fiedler/Forman`) |
 | [**Rhetoric**](rhetoric/) | v5.0 | Toulmin argumentation engine with 4 deterministic symbolic validation passes, audience-calibrated delivery strategies, JSON CLI output, and multi-provider LLM support |
 | [**Volition**](volition/) | v6.0 | Executive agency pipeline with confidence-gated intent classification, DAG planning, 4-pass pre-flight validation, AST symbol location, LLM consultation, and rate-limited Shodan queries |
 

@@ -14,12 +14,12 @@ metadata:
 
 ## Overview
 
-**Rhetoric** is a symbolic argumentation engine based on Stephen Toulmin's model. It decomposes natural-language arguments into formal graphs (claim, data, warrant, backing, qualifier, rebuttal), validates inferential steps through four deterministic passes, selects delivery strategy based on audience epistemic state, and optionally generates structural analogies via Mercury.
+**Rhetoric** is a symbolic argumentation engine based on Stephen Toulmin's model. It decomposes natural-language arguments into formal graphs (claim, data, warrant, backing, qualifier, rebuttal), validates inferential steps through four deterministic passes, selects delivery strategy based on audience epistemic state, and optionally generates structural analogies via an OpenAI-compatible LLM provider.
 
 ## Commands
 
 ### `plan "<intent>" [--no-bridge] [--contradict <evidence>...]`
-Decompose a natural-language argument into a Toulmin graph, validate it through four passes, select a delivery strategy, and optionally generate a structural analogy via Mercury.
+Decompose a natural-language argument into a Toulmin graph, validate it through four passes, select a delivery strategy, and optionally generate a structural analogy.
 
 ```bash
 python3 rhetoric/scripts/rhetoric.py plan "PostgreSQL 16 improves performance for most workloads"
@@ -27,12 +27,11 @@ python3 rhetoric/scripts/rhetoric.py plan "Rust is best for all backends" --cont
 python3 rhetoric/scripts/rhetoric.py plan "Microservices improve reliability" --no-bridge
 ```
 
-**Requires:** `INCEPTION_API_KEY` environment variable (Mercury API)
+**Requires (for `plan` only):** Any one of `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, or `OLLAMA_URL` (`--provider` / `--model` optional).
 
 **Options:**
 - `--no-bridge`: Skip analogy bridge generation
 - `--contradict <evidence>...`: Known contradicting evidence for cross-reference validation
-
 ### `validate <file>`
 Validate a pre-built Toulmin argument graph from a JSON file. No API needed.
 
@@ -60,14 +59,13 @@ The engine runs four deterministic validation passes (no LLM calls):
 | 3 | Cross-reference integrity | Unaddressed contradictions, unused supporting evidence |
 | 4 | Qualifier calibration | Overclaim/underclaim relative to evidence strength |
 
-## Required Credentials
+## Optional Credentials (`plan` Command Only)
 
 ```bash
-INCEPTION_API_KEY=...   # Mercury API — only needed for 'plan' command
+OPENAI_API_KEY=...      # or OPENROUTER_API_KEY, DEEPSEEK_API_KEY, or OLLAMA_URL
 ```
 
-The `validate` and `demo` commands require no API keys.
-
+The `validate` and `demo` commands require no API keys or network access.
 ## Constitution
 
 See [constitution.md](constitution.md) for 6 inviolable rules governing the argumentation engine.

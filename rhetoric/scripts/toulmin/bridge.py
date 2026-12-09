@@ -1,14 +1,9 @@
-"""Analogy Bridge — uses Mercury (diffusion LLM) for structural analogy generation.
+"""Analogy Bridge — structurally-constrained analogy generation via OpenAI-compatible LLM.
 
-This is the one place where diffusion's non-path-dependent token distributions
-add genuine value to rhetoric. The bridge receives a validated Toulmin graph
-and asks Mercury to find a domain-distant system that shares the same
-inferential structure.
-
-The key constraint: the analogy must be isomorphic to the argument's logic,
-not just superficially similar. Mercury's diffusion process can explore the
-full token space simultaneously, making it more likely to find non-obvious
-structural mappings that an autoregressive model would miss.
+The bridge receives a validated Toulmin graph and asks the configured LLM
+provider to find a domain-distant system that shares the same inferential
+structure. The key constraint is structural isomorphism to the argument's
+logic rather than surface topic similarity.
 """
 
 from __future__ import annotations
@@ -54,14 +49,14 @@ class BridgeError:
 async def generate_analogy(
     graph: ArgumentGraph,
     *,
-    api_base: str = "https://api.inceptionlabs.ai",
+    api_base: str = "https://api.openai.com",
     api_key: str = "",
-    model: str = "mercury-2",
+    model: str = "gpt-4o-mini",
     timeout: float = 45.0,
 ) -> Analogy | BridgeError:
     """Generate a structurally-isomorphic analogy for a validated argument.
 
-    The diffusion model receives the argument's inferential structure as a
+    The provider receives the argument's inferential structure as a
     constraint, not an open prompt. This ensures the analogy maps to the
     logic, not just the topic.
 
@@ -69,7 +64,7 @@ async def generate_analogy(
 
     Args:
         graph: A validated ArgumentGraph.
-        api_base: Mercury API endpoint.
+        api_base: OpenAI-compatible API base URL.
         api_key: Bearer token.
         model: Model identifier.
         timeout: HTTP timeout in seconds.

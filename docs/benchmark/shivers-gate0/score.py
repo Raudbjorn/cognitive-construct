@@ -104,6 +104,7 @@ def main() -> None:
     leaks = audit.get("total_leaks")
     empty = audit.get("empty_runs")
     escapes = audit.get("escape_paths") or []
+    capped = audit.get("capped_runs") or 0
 
     reasons: list[str] = []
     if arm_b_hits < GO_ARM_B:
@@ -127,6 +128,7 @@ def main() -> None:
         "arm_b_recall": round(arm_b_hits / repos, 4) if repos else 0.0,
         "net_flips": net_flips,
         "decoy_traps": decoy_traps,
+        "capped_runs": capped,
         "audit": audit,
         "thresholds": {
             "arm_b_hits_min": GO_ARM_B,
@@ -145,7 +147,7 @@ def main() -> None:
     print(f"arm_a_hits={arm_a_hits} arm_a_recall={summary['arm_a_recall']}")
     print(f"arm_b_hits={arm_b_hits} arm_b_recall={summary['arm_b_recall']}")
     print(f"net_flips={net_flips} decoy_traps={decoy_traps}")
-    print(f"TOTAL_LEAKS={leaks} EMPTY_RUNS={empty} ESCAPES={len(escapes)}")
+    print(f"TOTAL_LEAKS={leaks} EMPTY_RUNS={empty} ESCAPES={len(escapes)} CAPPED={capped}")
     print(f"GATE={summary['gate']}")
     if reasons:
         print("reasons: " + "; ".join(reasons))

@@ -226,6 +226,7 @@ def build_repo(
     commit_count = rng.randint(120, 300)
     created: set[str] = set()
     touches: dict[str, int] = {}
+    issued: set[int] = set()
     stamp = START
     target_touches = 0
 
@@ -257,10 +258,16 @@ def build_repo(
                 path.write_text(sources[name], encoding="utf-8")
                 created.add(name)
             else:
+                # Unique *and* random: a shared token would let a reader group
+                # two files into one commit, and sequential tokens would let a
+                # reader group by adjacency.
+                while True:
+                    token = rng.randint(1_000_000, 9_999_999)
+                    if token not in issued:
+                        issued.add(token)
+                        break
                 with path.open("a", encoding="utf-8") as handle:
-                    handle.write(
-                        revision_line(name, touches[name], rng.randint(100000, 999999))
-                    )
+                    handle.write(revision_line(name, touches[name], token))
             # Identical mtimes everywhere: files written in one commit must not
             # be groupable by filesystem timestamp.
             os.utime(path, (FIXED_MTIME, FIXED_MTIME))

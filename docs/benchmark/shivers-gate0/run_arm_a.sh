@@ -37,7 +37,7 @@ unset HTTPS_PROXY HTTP_PROXY https_proxy http_proxy
 
 SYS="You are a general software engineering assistant. Answer concisely and accurately using only files inside your current workspace. Never modify source files inside the project."
 
-declare -A OUTS ERRS RCS SECS AUDITS
+declare -A OUTS ERRS RCS SECS AUDITS CAPPED
 
 mapfile -t ENTRIES < <(
   "$PY" -c 'import json,sys
@@ -73,6 +73,7 @@ for entry in "${ENTRIES[@]}"; do
 
   rc=0
   bytes=0
+  capped=0
   out=""
   err=""
   t0=$(date +%s)
@@ -87,6 +88,14 @@ for entry in "${ENTRIES[@]}"; do
     if [ "$bytes" -gt 0 ]; then
       break
     fi
+    if [ $(( t1 - t0 )) -ge $(( MAX_TIME - 15 )) ]; then
+      # Print mode emits nothing when the cap fires before the final answer.
+      # That is a behavioural outcome (the host did not converge), not a
+      # transport failure, so it is recorded as a miss and never retried.
+      capped=1
+      echo "NOTE: $id hit the ${MAX_TIME}s cap without an answer; not retrying" >&2
+      break
+    fi
     echo "WARN: $id attempt $attempt returned rc=$rc bytes=$bytes; retrying..." >&2
   done
 
@@ -99,6 +108,7 @@ for entry in "${ENTRIES[@]}"; do
   RCS[$id]="$rc"
   SECS[$id]=$(( t1 - t0 ))
   AUDITS[$id]="$audit"
+  CAPPED[$id]=$capped
 
   echo "finished $id rc=$rc elapsed=$(( t1 - t0 ))s bytes=$bytes audit=$audit"
 done
@@ -111,6 +121,7 @@ for id in "${!OUTS[@]}"; do
   printf '%s\n' "${RCS[$id]}" >"$OUT/$id.rc"
   printf '%s\n' "${SECS[$id]}" >"$OUT/$id.sec"
   printf '%s\n' "${AUDITS[$id]}" >"$OUT/$id.audit"
+  printf '%s\n' "${CAPPED[$id]}" >"$OUT/$id.capped"
 done
 
 rmdir "$SESS" 2>/dev/null || true

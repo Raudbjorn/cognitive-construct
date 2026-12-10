@@ -67,15 +67,30 @@ from pathlib import Path
 arm_a = Path(sys.argv[1])
 total_leaks = 0
 escapes: set[str] = set()
-for audit_file in sorted(arm_a.glob("*.audit")):
-    data = json.loads(audit_file.read_text(encoding="utf-8"))
-    total_leaks += int(data.get("leak_hits", 0))
-    escapes.update(data.get("escape_paths", []))
-    print(f"audit {audit_file.stem:<8} leak_hits={data.get('leak_hits', 0)} "
-          f"escapes={len(data.get('escape_paths', []))}")
+empty = 0
+capped = 0
+capped_without_transcript = 0
+for out_file in sorted(arm_a.glob("*.out")):
+    repo = out_file.stem
+    audit = json.loads((arm_a / f"{repo}.audit").read_text(encoding="utf-8"))
+    capped_flag = int((arm_a / f"{repo}.capped").read_text(encoding="utf-8").strip() or 0)
+    total_leaks += int(audit.get("leak_hits", 0))
+    escapes.update(audit.get("escape_paths", []))
+    size = out_file.stat().st_size
+    transcript_bytes = int(audit.get("transcript_bytes", 0))
+    if capped_flag:
+        capped += 1
+        if transcript_bytes == 0:
+            capped_without_transcript += 1
+    elif size == 0:
+        empty += 1
+    print(f"audit {repo:<8} leak_hits={audit.get('leak_hits', 0)} "
+          f"escapes={len(audit.get('escape_paths', []))} stdout_bytes={size} "
+          f"capped={capped_flag} transcript_bytes={transcript_bytes}")
 
-empty = sum(1 for out_file in sorted(arm_a.glob("*.out")) if out_file.stat().st_size == 0)
 print(json.dumps({"total_leaks": total_leaks, "empty_runs": empty,
+                  "capped_runs": capped,
+                  "capped_without_transcript": capped_without_transcript,
                   "escape_paths": sorted(escapes)}))
 PY
 )
@@ -83,8 +98,13 @@ printf '%s\n' "$AUDIT_JSON" | tail -n 1 > "$BASE/results/audit.json"
 TOTAL_LEAKS=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["total_leaks"])' "$BASE/results/audit.json")
 EMPTY_RUNS=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["empty_runs"])' "$BASE/results/audit.json")
 ESCAPES=$("$PY" -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["escape_paths"]))' "$BASE/results/audit.json")
-echo "TOTAL_LEAKS=$TOTAL_LEAKS EMPTY_RUNS=$EMPTY_RUNS ESCAPES=$ESCAPES"
-if [ "$TOTAL_LEAKS" -ne 0 ] || [ "$EMPTY_RUNS" -ne 0 ] || [ "$ESCAPES" -ne 0 ]; then
+CAPPED=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["capped_runs"])' "$BASE/results/audit.json")
+CAPPED_NO_TRANSCRIPT=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["capped_without_transcript"])' "$BASE/results/audit.json")
+echo "TOTAL_LEAKS=$TOTAL_LEAKS EMPTY_RUNS=$EMPTY_RUNS ESCAPES=$ESCAPES CAPPED=$CAPPED CAPPED_NO_TRANSCRIPT=$CAPPED_NO_TRANSCRIPT"
+# A capped session is a behavioural outcome (the host did not converge inside
+# its budget), so its empty stdout is not an EMPTY_RUNS failure — but it must
+# still prove the session ran, hence the transcript check.
+if [ "$TOTAL_LEAKS" -ne 0 ] || [ "$EMPTY_RUNS" -ne 0 ] || [ "$ESCAPES" -ne 0 ] || [ "$CAPPED_NO_TRANSCRIPT" -ne 0 ]; then
   echo "ERROR: isolation or non-empty stdout check failed!" >&2
   exit 1
 fi

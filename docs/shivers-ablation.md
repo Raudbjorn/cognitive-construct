@@ -76,10 +76,10 @@ Arm A cross-checked both routes (e.g. repo4: *"Git reflog … `partner.py` co-ch
 
 Applied after S0, before any sensitivity run is treated as a measurement:
 
-- **Fixtures:** commit subjects are opaque (`revision N`); revision markers use a per-file counter plus a fresh random token, so no two files share a commit-correlated token; every file gets one fixed mtime, so commit grouping cannot be recovered from filesystem timestamps. `build_fixtures.py` asserts all three at build time and fails loudly otherwise.
+- **Fixtures:** commit subjects are opaque (`revision N`); revision markers use a per-file counter plus a random token drawn **uniquely** per repo (rejection sampling — a plain random draw collided across files in the harder configuration, which the build-time guard caught before any session ran, and which would have re-opened the grouping leak); every file gets one fixed mtime, so commit grouping cannot be recovered from filesystem timestamps. `build_fixtures.py` asserts all three at build time and fails loudly otherwise.
 - **Ordering:** arm A now runs **before** arm B, so no answer file exists while a session runs.
 - **Sessions:** sequential, each session directory audited and then deleted, so no session can read another session's transcript; answers stay in memory until every session has finished.
-- **Time cap:** `--max-time=300` per attempt (a bash-less arm A was observed thrashing past 10 minutes without converging); only empty runs are retried.
+- **Time cap:** `--max-time=300` per attempt. A bash-less arm A does not converge inside that budget, and print mode emits nothing when the cap fires before the final answer, so a capped session is recorded (`.capped`), never retried, and counted as an arm-A **miss** — while still having to prove it ran via a non-empty transcript. Empty stdout from a *non-capped* session remains a hard `EMPTY_RUNS` failure.
 - **Audit:** masks the base path *and* its basename (the S0 false positives came from sessions quoting the basename), and fails the run on any workspace escape outside the fixture repo and the session's own directory.
 - **Base directory:** default is now `/tmp/cc-gate0-run` — no `LEAK_PAT` token and no experiment hint in the name.
 

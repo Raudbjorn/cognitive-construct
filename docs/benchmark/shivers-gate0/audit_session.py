@@ -43,6 +43,7 @@ def main() -> None:
     allowed_prefixes = (repo, str(session))
     leaks = 0
     escapes: set[str] = set()
+    transcript_bytes = 0
 
     for path in sorted(session.rglob("*")):
         if not path.is_file():
@@ -51,6 +52,8 @@ def main() -> None:
             text = path.read_text(errors="replace")
         except OSError:
             continue
+        if path.suffix == ".jsonl":
+            transcript_bytes += len(text.encode("utf-8", errors="replace"))
 
         masked = text.replace(base, "<BASE>").replace(base_name, "<BASE>")
         leaks += len(leak.findall(masked))
@@ -66,7 +69,11 @@ def main() -> None:
             if value.startswith(base) or "/results/" in value or "/sessions_" in value:
                 escapes.add(value)
 
-    print(json.dumps({"leak_hits": leaks, "escape_paths": sorted(escapes)}))
+    print(json.dumps({
+        "leak_hits": leaks,
+        "escape_paths": sorted(escapes),
+        "transcript_bytes": transcript_bytes,
+    }))
 
 
 if __name__ == "__main__":

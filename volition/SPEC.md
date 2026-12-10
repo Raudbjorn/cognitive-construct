@@ -217,7 +217,7 @@ it does, plus keyword signals for hybrid scoring.
 ```json
 {
   "handler": "code_edit",
-  "prototype_text": "Edit, refactor, modify, or fix source code symbols and files using LSP-powered semantic editing",
+  "prototype_text": "Edit, locate, refactor, modify, or fix source code symbols and files using AST symbol location and unified diff planning.",
   "keywords": ["refactor", "edit", "modify", "add", "remove", "fix", "update", "change", "rename", "extract"],
   "risk_level": "MEDIUM",
   "fallback_chain": ["text_edit"],

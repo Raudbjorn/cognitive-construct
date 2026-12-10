@@ -4,14 +4,28 @@
 # a neutral system prompt. Flags are copied from
 # docs/benchmark/decisive/run_neutral_arm_a.sh.
 #
-# Usage: CC_SHIVERS_GATE0_DIR=/tmp/cc-shivers-gate0 bash docs/benchmark/shivers-gate0/run_arm_a.sh
+# Isolation rules learned the hard way (see docs/shivers-ablation.md):
+#   * sessions run SEQUENTIALLY and each session directory is audited and then
+#     deleted, so no session can read another session's transcript;
+#   * answers stay in memory until every session has finished, so no
+#     answer-bearing file exists while any session is running;
+#   * arm B runs after arm A (see run_all.sh) for the same reason.
+#
+# Usage: CC_SHIVERS_GATE0_DIR=/tmp/cc-gate0-run bash docs/benchmark/shivers-gate0/run_arm_a.sh
 set -uo pipefail
 
-BASE="${CC_SHIVERS_GATE0_DIR:-/tmp/cc-shivers-gate0}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BASE="${CC_SHIVERS_GATE0_DIR:-/tmp/cc-gate0-run}"
 FIX="$BASE/fixtures"
 OUT="$BASE/results/armA"
 SESS="$BASE/sessions_armA"
 PY="${PYTHON:-python3}"
+TOOLS="${CC_SHIVERS_ARM_A_TOOLS:-read,grep,glob,bash}"
+# A bash-less arm A thrashes on hardened fixtures (10+ minutes observed without
+# converging), so every attempt is capped. A timed-out session that produced
+# output is kept as-is; only empty runs are retried.
+MAX_TIME="${CC_SHIVERS_ARM_A_MAX_TIME:-300}"
+LEAK_PAT="${CC_SHIVERS_LEAK_PAT:-cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|shivers|temporal|associative|<memories>|<mental_models>|Only use memories}"
 
 rm -rf "$OUT" "$SESS"
 mkdir -p "$OUT" "$SESS"
@@ -23,21 +37,32 @@ unset HTTPS_PROXY HTTP_PROXY https_proxy http_proxy
 
 SYS="You are a general software engineering assistant. Answer concisely and accurately using only files inside your current workspace. Never modify source files inside the project."
 
-run_omp() {
-  local id="$1"; shift
-  local repo="$1"; shift
-  local target="$1"; shift
-  local sdir="$SESS/$id"
+declare -A OUTS ERRS RCS SECS AUDITS
+
+mapfile -t ENTRIES < <(
+  "$PY" -c 'import json,sys
+manifest = json.load(open(sys.argv[1]))
+for entry in manifest["repos"]:
+    print(entry["repo"], entry["path"], entry["target"], sep="\t")' "$FIX/manifest.json"
+)
+
+echo "arm A tools: $TOOLS"
+
+for entry in "${ENTRIES[@]}"; do
+  [ -z "$entry" ] && continue
+  IFS=$'\t' read -r id repo target <<<"$entry"
+  sdir="$SESS/$id"
   mkdir -p "$sdir"
 
-  local prompt="In your current workspace, which single file most often changes in the same commit as ${target}? Answer with the relative path only."
-  local args=(
+  prompt="In your current workspace, which single file most often changes in the same commit as ${target}? Answer with the relative path only."
+  args=(
     -p
     "--cwd=$repo"
     "--model=google/gemini-4-neon"
     "--thinking=medium"
     "--no-tools"
-    "--tools=read,grep,glob,bash"
+    "--tools=$TOOLS"
+    "--max-time=$MAX_TIME"
     "--no-skills"
     "--no-extensions"
     "--no-lsp"
@@ -46,37 +71,47 @@ run_omp() {
     "--system-prompt=$SYS"
   )
 
-  local t0 t1 rc bytes attempt
+  rc=0
+  bytes=0
+  out=""
+  err=""
+  t0=$(date +%s)
+  t1=$t0
   for attempt in 1 2 3; do
     t0=$(date +%s)
-    omp "${args[@]}" "$prompt" >"$OUT/$id.out" 2>"$OUT/$id.err"
+    out=$(omp "${args[@]}" "$prompt" 2>"$sdir/stderr.txt")
     rc=$?
     t1=$(date +%s)
-    bytes=$(wc -c < "$OUT/$id.out")
-    if [ "$rc" -eq 0 ] && [ "$bytes" -gt 0 ]; then
+    err=$(<"$sdir/stderr.txt")
+    bytes=${#out}
+    if [ "$bytes" -gt 0 ]; then
       break
     fi
     echo "WARN: $id attempt $attempt returned rc=$rc bytes=$bytes; retrying..." >&2
   done
 
-  printf '%s\n' "$rc" >"$OUT/$id.rc"
-  printf '%s\n' "$(( t1 - t0 ))" >"$OUT/$id.sec"
-  echo "finished $id rc=$rc elapsed=$(( t1 - t0 ))s bytes=$bytes"
-  if [ "$bytes" -eq 0 ]; then
-    echo "ERROR: $id produced 0-byte stdout after retries" >&2
-    return 1
-  fi
-}
+  audit=$("$PY" "$HERE/audit_session.py" \
+    --session-dir "$sdir" --repo "$repo" --base "$BASE" --leak-pat "$LEAK_PAT")
+  rm -rf "$sdir"
 
-while IFS=$'\t' read -r id path target; do
-  [ -z "$id" ] && continue
-  run_omp "$id" "$path" "$target" &
-done < <(
-  "$PY" -c 'import json,sys
-manifest = json.load(open(sys.argv[1]))
-for entry in manifest["repos"]:
-    print(entry["repo"], entry["path"], entry["target"], sep="\t")' "$FIX/manifest.json"
-)
+  OUTS[$id]="$out"
+  ERRS[$id]="$err"
+  RCS[$id]="$rc"
+  SECS[$id]=$(( t1 - t0 ))
+  AUDITS[$id]="$audit"
 
-wait
+  echo "finished $id rc=$rc elapsed=$(( t1 - t0 ))s bytes=$bytes audit=$audit"
+done
+
+# Write every artifact only now: while sessions were running, nothing on disk
+# carried an answer.
+for id in "${!OUTS[@]}"; do
+  printf '%s' "${OUTS[$id]}" >"$OUT/$id.out"
+  printf '%s' "${ERRS[$id]}" >"$OUT/$id.err"
+  printf '%s\n' "${RCS[$id]}" >"$OUT/$id.rc"
+  printf '%s\n' "${SECS[$id]}" >"$OUT/$id.sec"
+  printf '%s\n' "${AUDITS[$id]}" >"$OUT/$id.audit"
+done
+
+rmdir "$SESS" 2>/dev/null || true
 echo "=== arm A complete ==="

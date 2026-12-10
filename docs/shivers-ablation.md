@@ -11,8 +11,11 @@
 | Net Ground-Truth Decision Flips (`Arm B − Arm A`) | **`+0/8` (`+0.0 pp`)** | `≥ +3/8` | **`GATE_0=FAIL`** |
 | Decoy traps (arm A answered a `decoyN.py`) | `0/8` | — | — |
 | Session Audit (`8` runs) | `EMPTY_RUNS=0`, `TOTAL_LEAKS=0` | `0` / `0` | **CLEAN** |
+| Harness integrity (disclosed after the fact) | arm A ran **after** arm B; fixtures leaked co-change; sessions ran in parallel | airtight harness required | **NOT A CLEAN MEASUREMENT** |
 
 *Scoring correction (recorded for honesty):* the first scoring pass compared whole answer lines after stripping backticks and quotes only, so markdown-bolded correct answers (`**partner.py**`) were counted as misses and produced a **false `GO`** (`arm_a_hits=3/8`). `score.py` now matches the exact relative path as a whole token anywhere in the answer — deliberately generous to arm A — and the verdict is `KILL`.
+
+*Harness integrity:* the recorded run was not airtight. Arm B ran first, so `results/armB/*.json` (the answers) existed on disk while arm A was running; the fixtures encoded co-change in commit subjects and in revision markers that shared a commit index; sessions ran in parallel, so each could read the others' transcripts; and the base directory name contained a `LEAK_PAT` token *and* the experiment's intent. The `KILL` conclusion still holds for the pre-registered baseline — a host LLM **with git access** — because arm A's answers cite commit counts and per-file co-change counts it computed from `git log`, which no amount of harness hygiene removes. The harness has since been hardened (see below) and the sensitivity runs below are clean measurements.
 
 *No blind judge:* the gate metric is exact-path equality, not a quality judgement, so no LLM judge was used.
 
@@ -22,7 +25,7 @@
 - **The coupling is not ambient-only information.** `target.py` and `partner.py` share no import and no identifier token, so the link is invisible to static reading — but it is fully recoverable from one shell command. The engine therefore adds latency and determinism, not decision flips: the same failure mode as Rank #2 (Dialectical Coherence, `+0/8`).
 - **Contrast with Rank #1 (`inland-empire` Associative Field, `GATE_0=PASS`, `+11/12`):** its signal lived in an external 60-observation memory database the host could not read. Co-change history lives inside the repository the host is already pointed at.
 - **Action taken per plan contingency:** Phase B aborted cleanly. `shared/temporal.py` and `shivers/` were never created; no production file beyond the Phase-0 registry/truthfulness pass was touched. The harness (`docs/benchmark/shivers-gate0/`) and this document are the deliverable.
-- **Revisit conditions (all required, none met here):** the host is denied shell/git access (`--tools=read,grep,glob` only), or history is unavailable to it (shallow clone, squashed history, exported tree without `.git`), or a deterministic sub-5 ms certificate is required with zero LLM calls.
+- **Revisit conditions:** the host is denied shell/git access, or history is unavailable to it (shallow clone, squashed history, exported tree without `.git`), or a deterministic sub-5 ms certificate is required with zero LLM calls. The sensitivity runs below test the first condition directly.
 
 ## Phase A.2 — Deterministic Algorithmic Pre-Check (`0` LLM Calls)
 
@@ -58,10 +61,33 @@ Arm A: `omp -p --cwd=<fixture> --model=google/gemini-4-neon --thinking=medium --
 
 Net ground-truth decision flips: **`+0/8` (`+0.0 pp`)** — `GATE_0=FAIL`.
 
+## Sensitivity Runs
+
+### S0 — arm A without bash, **unhardened** fixtures (contaminated, reported for the record)
+
+`CC_SHIVERS_ARM_A_TOOLS=read,grep,glob` on the original fixtures. Arm A still answered `partner.py` on `8/8`, because the fixtures leaked the answer twice over:
+
+1. commit subjects were `touch <files>`, readable from `.git/logs/HEAD`;
+2. each commit appended `REV_<FILE>_<commit_index> = <commit_index>`, so files written in the same commit shared a token and could be grouped with `grep`.
+
+Arm A cross-checked both routes (e.g. repo4: *"Git reflog … `partner.py` co-changes in 8 of 12"* **and** *"shared ID = same commit … 19 shared revision IDs versus a maximum of 3"*). One session also globbed the harness base directory, where arm B's answers already existed. This run therefore measures *fixture leakage*, not the host's ability to infer hidden coupling, and it is **not** a gate result.
+
+## Harness Hardening
+
+Applied after S0, before any sensitivity run is treated as a measurement:
+
+- **Fixtures:** commit subjects are opaque (`revision N`); revision markers use a per-file counter plus a fresh random token, so no two files share a commit-correlated token; every file gets one fixed mtime, so commit grouping cannot be recovered from filesystem timestamps. `build_fixtures.py` asserts all three at build time and fails loudly otherwise.
+- **Ordering:** arm A now runs **before** arm B, so no answer file exists while a session runs.
+- **Sessions:** sequential, each session directory audited and then deleted, so no session can read another session's transcript; answers stay in memory until every session has finished.
+- **Time cap:** `--max-time=300` per attempt (a bash-less arm A was observed thrashing past 10 minutes without converging); only empty runs are retried.
+- **Audit:** masks the base path *and* its basename (the S0 false positives came from sessions quoting the basename), and fails the run on any workspace escape outside the fixture repo and the session's own directory.
+- **Base directory:** default is now `/tmp/cc-gate0-run` — no `LEAK_PAT` token and no experiment hint in the name.
+
 ## Non-Blocked Hygiene Note
 
 Items noticed while running Gate 0 that are independent of `shivers` and can be cleaned up in a tiny standalone hygiene commit:
-- `volition/SKILL.md` (Backends section): the sentence *"The underlying protocols (MCP, LSP, HTTP APIs) are hidden"* still names LSP, which no longer exists in the code-edit path. Left untouched because the approved truthfulness pass enumerated the Serena/LSP *backend* claims only.
 - `docs/recommended-backends.md:3`, `:12`, `:33`: historical notes about the trimmed `serena` / `anime-mori` vendored packages — intentionally preserved as history.
 - `volition/tests/test_executor.py:156`: `"serena down"` is a fixture string, not a contract claim — intentionally preserved.
+- `volition/tests/test_recovery.py:160`: `error_message="LSP unavailable"` is a fixture string — intentionally preserved.
 - `encyclopedia/scripts/exaclient/client.py:134` (`data.get("repository")`) and `shared/vocabularies/dev_programming.json` (`"repository"` synonyms) are unrelated to the removed `repository` query type — intentionally preserved.
+- `volition/SPEC.md:225`: the `IntentPrototype` example still shows `"fallback_chain": ["text_edit"]` while the live `classify.py` prototype has an empty chain — noted, not fixed (outside the approved truthfulness scope).

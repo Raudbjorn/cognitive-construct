@@ -143,7 +143,6 @@ def load_source_config() -> dict[str, Any]:
             "library_docs": ["context7", "exa"],
             "general_search": ["exa", "perplexity"],
             "code_context": ["local_corpus", "exa"],
-            "repository": ["local_corpus"],
         },
         "deduplication": {"similarity_threshold": 0.85, "content_preview_length": 200},
         "timeouts": {"query_timeout_seconds": 10.0, "total_timeout_seconds": 30.0},
@@ -1529,7 +1528,7 @@ def index_local_directory(path: Path, *, force: bool = False) -> dict[str, Any]:
     }
 
 
-def handle_index(path_str: str, dependency: bool, force: bool, *, no_embed: bool = False) -> None:
+def handle_index(path_str: str, force: bool) -> None:
     """Handle the index command."""
     repo_path = Path(path_str).resolve()
     if not repo_path.exists():
@@ -1625,9 +1624,7 @@ Examples:
     # INDEX command
     index_parser = subparsers.add_parser("index", help="Index a local directory into the local corpus")
     index_parser.add_argument("path", help="Path to repository or directory")
-    index_parser.add_argument("--dependency", action="store_true", help="Mark as dependency code")
     index_parser.add_argument("--force", action="store_true", help="Re-index (deletes existing data first)")
-    index_parser.add_argument("--no-embed", action="store_true", default=False, help="Skip embedding computation during indexing")
 
     # INDEX-LIST command
     subparsers.add_parser("index-list", help="List indexed repositories")
@@ -1682,7 +1679,7 @@ Examples:
     elif args.command == "code":
         handle_code(args.repo_path, args.query, args.depth)
     elif args.command == "index":
-        handle_index(args.path, args.dependency, args.force, no_embed=args.no_embed)
+        handle_index(args.path, args.force)
     elif args.command == "index-list":
         handle_index_list()
     elif args.command == "index-delete":

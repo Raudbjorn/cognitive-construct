@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional, Dict, Any, Literal, List, Callable
 from .errors import SkillError, ErrorCode, format_error_response
+from .registry import SKILLS, SYSTEM_SKILL
 import datetime
 import uuid
 import asyncio
@@ -35,7 +36,7 @@ class SkillMessage(BaseModel):
     @field_validator('source_skill', 'target_skill')
     @classmethod
     def validate_skill_name(cls, v: str) -> str:
-        allowed_skills = {'encyclopedia', 'rhetoric', 'inland-empire', 'volition', 'system'}
+        allowed_skills = set(SKILLS) | {SYSTEM_SKILL}
         if v not in allowed_skills:
             raise ValueError(f"Unknown skill: {v}. Must be one of {allowed_skills}")
         return v

@@ -90,7 +90,7 @@ python3 volition.py act "refactor the authentication module for better security"
 - `--no-recovery`: Disable EDGAR bounded recovery (enforce strict Rule 6 abort on any step failure)
 
 ### `edit "<symbol>" "<change>"`
-Perform semantic code edits using LSP-powered tools. Finds symbols by name and applies changes contextually.
+Locate a symbol by name with the local AST symbol locator and report its file, line range, and kind. Nothing is written: the result carries `"mode": "locate_only"` and `"applied": false`, plus an optional unapplied `patch_suggestion`.
 
 ```bash
 python3 volition.py edit "UserAuth.validate" "add rate limiting check at start"
@@ -98,7 +98,7 @@ python3 volition.py edit "UserAuth.validate" "add rate limiting check at start"
 
 **Options:**
 - `--project <path>`: Project root (default: current directory)
-- `--fallback`: Allow text-based editing if LSP unavailable
+- `--fallback`: Ask the configured LLM for a unified-diff suggestion when no `--replacement` is given; the suggestion is never applied
 - `--replacement "<text>"`: Set the located symbol's docstring to `<text>` and emit a deterministic unified-diff preview. The diff carries absolute line numbers and surrounding context, touches only the docstring, and is **never written to disk** (`"mode": "locate_only"`, `"applied": false`).
 
 ```bash
@@ -107,7 +107,22 @@ python3 volition.py edit "StateStore" "add a docstring" --replacement "Persisten
 
 **Output:**
 ```json
-{"status": "success", "symbol": "UserAuth.validate", "file": "src/auth.py", "changes": 1}
+{
+  "status": "success",
+  "handler": "code_edit",
+  "summary": "Located function '_locate_symbol_in_project' at volition/scripts/volition.py:358-416",
+  "data": {
+    "symbol": "_locate_symbol_in_project",
+    "file": "volition/scripts/volition.py",
+    "start_line": 358,
+    "end_line": 416,
+    "kind": "function",
+    "change": "add a docstring",
+    "mode": "locate_only",
+    "applied": false,
+    "patch_suggestion": null
+  }
+}
 ```
 
 ### `query "<service>" "<query>"`
@@ -166,8 +181,8 @@ python3 volition.py self-model --refresh --json
 **Output:**
 ```json
 {
-  "code_editing": {"status": "available", "backend": "serena", "languages": ["python", "typescript", "rust"]},
-  "llm_consultation": {"status": "available", "providers": ["openai", "anthropic", "deepseek"]},
+  "code_editing": {"status": "available", "backend": "ast_symbol_locator", "languages": ["python", "typescript", "javascript", "rust", "go"]},
+  "llm_consultation": {"status": "available", "providers": ["openai", "anthropic", "deepseek", "gemini", "grok", "mistral"]},
   "web_search": {"status": "available", "backend": "openai-websearch"},
   "security_queries": {"status": "restricted", "backend": "shodan", "rate_limit": "10/hour"}
 }
@@ -259,7 +274,7 @@ Shodan queries are **restricted operations** with mandatory safeguards:
 Set in `.env.local`:
 
 ```bash
-# Code Editing (Serena) — no API key required, uses local LSP servers
+# Code Editing (AST symbol locator) — no API key required, local stdlib AST
 
 # LLM Consultation (at least one required)
 OPENAI_API_KEY=sk-...
@@ -287,7 +302,7 @@ VOLITION_MINE_SKILLS=0               # Set to 1 to mine sibling */SKILL.md proto
 
 Volition uses these libraries internally (implementation details are **opaque**):
 
-- **Serena**: LSP-powered semantic code editing
+- **ast_symbol_locator**: local stdlib AST symbol location (no language server)
 - **cross-llm**: Multi-provider LLM access
 - **openai-websearch**: Web search with reasoning
 - **shodan-client**: Security reconnaissance

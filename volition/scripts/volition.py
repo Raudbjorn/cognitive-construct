@@ -1395,7 +1395,7 @@ def _build_parser() -> argparse.ArgumentParser:
     edit_parser.add_argument("symbol", help="Symbol to edit (e.g., 'UserAuth.validate')")
     edit_parser.add_argument("change", help="Change to apply (natural language)")
     edit_parser.add_argument("--project", default=".", help="Project root directory")
-    edit_parser.add_argument("--fallback", action="store_true", help="Allow text-based editing if LSP unavailable")
+    edit_parser.add_argument("--fallback", action="store_true", help="Ask the configured LLM for a unified-diff suggestion when no --replacement is given; the suggestion is never applied")
     edit_parser.add_argument("--replacement", default=None,
                              help="Docstring text for the located symbol (produces a local unified-diff preview; never writes)")
 

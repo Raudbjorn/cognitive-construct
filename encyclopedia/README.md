@@ -137,8 +137,7 @@ encyclopedia/
     ├── exaclient/        # Exa AI client
     ├── perplexity/       # Perplexity client
     ├── kagiclient/       # Kagi client
-    ├── searxng/          # SearXNG client
-    └── anime-mori/       # Persistent codebase intelligence (TS+Rust)
+    └── searxng/          # SearXNG client
 ```
 
 ## Dependencies

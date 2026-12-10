@@ -24,6 +24,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from .registry import DEFAULT_CAPABILITY as _REGISTRY_DEFAULT_CAPABILITY
+from .registry import PROVIDER_VARS
+
 # Exit code for "configuration error" (BSD sysexits.h EX_CONFIG)
 EX_CONFIG = 78
 
@@ -34,41 +37,10 @@ PROJECT_ROOT = Path(__file__).parent.parent
 # Each capability lists the env vars that satisfy it; a capability with an
 # empty tuple needs no credentials (pure local / stdlib path).
 # A capability is satisfied when AT LEAST ONE of its vars is configured.
-SKILL_PROVIDER_VARS: dict[str, dict[str, tuple[str, ...]]] = {
-    "volition": {
-        "code_edit": (),  # local stdlib AST, zero keys
-        "llm_call": (
-            "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY",
-            "GEMINI_API_KEY", "XAI_API_KEY", "MISTRAL_API_KEY",
-        ),
-        "web_search": ("OPENAI_API_KEY",),
-        "security": ("SHODAN_API_KEY",),
-    },
-    "encyclopedia": {
-        "local_corpus": (),  # local SQLite FTS5, zero keys
-        "search": ("EXA_API_KEY", "PERPLEXITY_API_KEY", "KAGI_API_KEY", "SEARXNG_URL"),
-        "context7": ("CONTEXT7_API_KEY",),
-    },
-    "rhetoric": {
-        "validate": (),
-        "demo": (),
-        "plan": (
-            "OPENAI_API_KEY", "OPENROUTER_API_KEY",
-            "DEEPSEEK_API_KEY", "OLLAMA_URL", "INCEPTION_API_KEY",
-        ),
-    },
-    "inland-empire": {
-        "default": (),
-    },
-}
+SKILL_PROVIDER_VARS: dict[str, dict[str, tuple[str, ...]]] = PROVIDER_VARS
 
 # Capability used when a caller does not name one.
-DEFAULT_CAPABILITY: dict[str, str] = {
-    "volition": "llm_call",
-    "encyclopedia": "search",
-    "rhetoric": "plan",
-    "inland-empire": "default",
-}
+DEFAULT_CAPABILITY: dict[str, str] = dict(_REGISTRY_DEFAULT_CAPABILITY)
 
 
 @dataclass

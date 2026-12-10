@@ -176,9 +176,6 @@ uv run scripts/setup.py --status
 # Test API connectivity
 uv run scripts/setup.py --test
 
-# Auto-detect and show environment variables
-uv run scripts/setup.py --detect
-
 # Export as shell commands
 uv run scripts/setup.py --export
 ```

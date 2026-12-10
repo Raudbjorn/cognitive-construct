@@ -16,7 +16,7 @@
     },
     {
       "name": "inland-empire",
-      "description": "Subconscious memory layer. Stores facts, patterns, and context across sessions with local SQLite/LibSQL graph relations, Model2Vec semantic surfacing, and optional Mercury voice synthesis.",
+      "description": "Subconscious memory layer. Stores facts, patterns, and context across sessions with local SQLite/LibSQL graph relations, and Model2Vec semantic surfacing.",
       "source": "./inland-empire"
     },
     {
@@ -26,7 +26,7 @@
     },
     {
       "name": "volition",
-      "description": "Executive agency (v6.0). Classifies intent with confidence gating, builds multi-step DAG action plans, runs four-pass pre-flight validation, locates code symbols via AST, consults LLMs, searches the web, and gates security queries.",
+      "description": "Executive agency (v7.0). Classifies intent with confidence gating, builds multi-step DAG action plans, runs six-pass pre-flight validation, locates code symbols via AST, consults LLMs, searches the web, and gates security queries.",
       "source": "./volition"
     }
   ]

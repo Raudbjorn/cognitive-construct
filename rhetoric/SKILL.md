@@ -1,10 +1,12 @@
 ---
 name: rhetoric
 description: Toulmin argumentation engine — symbolic validation of argument structure, inferential integrity, and audience-calibrated delivery.
+version: 5.0.0
 license: MIT
-metadata:
-  version: 5.0.0
-  dependencies: python>=3.12, httpx, pydantic
+dependencies:
+  - python>=3.12
+  - httpx
+  - pydantic
 ---
 
 # Rhetoric: Toulmin Argumentation Engine

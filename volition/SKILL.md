@@ -3,9 +3,15 @@ name: volition
 description: Agency and execution. Edit code semantically, invoke LLMs, search the web, and query security services.
 version: 7.0.0
 license: MIT
+dependencies:
+  - python>=3.12
+  - httpx
+  - numpy
+  - pydantic
+optional_dependencies:
+  - model2vec  # optional — see pyproject [project.optional-dependencies].embeddings
 metadata:
   phase: 7
-  dependencies: python>=3.12, httpx, numpy, pydantic (optional: model2vec)
 ---
 
 # Volition: The Will to Act

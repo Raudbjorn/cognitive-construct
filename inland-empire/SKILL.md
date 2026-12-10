@@ -4,14 +4,13 @@ description: >-
   Subconscious memory layer. Absorbs observations, surfaces associative memories
   as hypotheses, and builds context across sessions. Commands: remember, consult,
   surface, forget, stats.
+version: 2.1.0
 license: MIT
+dependencies:
+  - memory_libsql
+optional_dependencies:
+  - openmemory  # optional
 metadata:
-  version: 2.1.0
-  dependencies:
-    required:
-      - memory_libsql
-    optional:
-      - openmemory
   env_vars:
     required: []
     optional:

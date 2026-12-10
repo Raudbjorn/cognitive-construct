@@ -22,6 +22,7 @@ all = [
 ]
 dev = [
     "pytest>=8.3",
+    "pyyaml>=6.0",
     "ruff>=0.9",
 ]
 

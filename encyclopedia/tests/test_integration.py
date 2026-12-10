@@ -116,7 +116,7 @@ class TestFullPipeline:
         verbose = result["verbose"]
         assert "query_analysis" in verbose
         assert verbose["query_analysis"]["query_type"] in (
-            "library_docs", "general_search", "code_context", "repository"
+            "library_docs", "general_search", "code_context"
         )
         assert "source_routing" in verbose
         assert "cache_status" in verbose

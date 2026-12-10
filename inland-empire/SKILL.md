@@ -293,3 +293,7 @@ All commands return JSON with `"status": "ok"` or `"status": "error"`:
 ```
 
 Backend failures are isolated — if one backend fails, others still return results. The `partial` flag is `true` when a backend fails/times out or when `degraded_reasons` is non-empty (e.g. `["model2vec_unavailable"]` means ranking degraded to lexical overlap, not that stored results are missing).
+
+## Constitution
+
+Seven inviolable rules govern Inland Empire's behaviour. See `constitution.md` for full text.

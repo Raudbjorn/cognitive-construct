@@ -48,7 +48,6 @@ FALLBACK_ROUTING: dict[str, list[str]] = {
     "library_docs": ["exa", "perplexity"],
     "general_search": ["exa", "perplexity", "kagi"],
     "code_context": ["exa", "context7"],
-    "repository": ["exa"],
 }
 
 

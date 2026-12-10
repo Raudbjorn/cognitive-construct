@@ -2,8 +2,10 @@
 
 Uses PEP 562 lazy attribute loading so importing lightweight submodules
 (e.g. ``from shared.result import Result`` or ``from shared.vocabulary import Vocabulary``)
-never triggers eager imports of optional heavy dependencies (``mcp``,
-``model2vec``, ``pydantic``, ``numpy``).
+does not eagerly import the heavy dependencies of modules it never touches.
+``shared/validators.py`` imports ``pydantic`` at module scope and
+``shared/associative.py`` imports ``numpy``, so any name routing to those
+modules still pays for them.
 """
 
 from __future__ import annotations

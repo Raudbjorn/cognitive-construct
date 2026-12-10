@@ -49,7 +49,7 @@ router into a genuine executive function with:
 
 ### 1.3 What This Specification Does Not Address
 
-- The internal implementation of backend MCP servers (Serena, cross-llm, etc.)
+- The internal implementation of backend MCP servers (cross-llm, etc.)
 - The Claude Code skill framework itself (SKILL.md, frontmatter, commands)
 - Real-time streaming or interrupt handling during action execution
 - Multi-user concurrency (Volition operates in single-user CLI context)
@@ -62,7 +62,7 @@ router into a genuine executive function with:
 
 **US-1: Semantic intent routing**
 *As a developer, when I say "make the auth module more secure," I want Volition
-to route to code editing (Serena), not to Shodan security scanning.*
+to route to code editing (AST symbol locator), not to Shodan security scanning.*
 
 EARS acceptance:
 > WHEN the user provides a natural-language action description,
@@ -100,8 +100,8 @@ EARS acceptance:
 > abort execution and report the flags to the user.
 
 **US-5: Fallback chains**
-*As a developer, when Serena is unavailable, I want Volition to fall back to
-text-based editing rather than failing outright.*
+*As a developer, when no symbol can be located, I want Volition to fall back to
+an unapplied LLM unified-diff suggestion rather than failing outright.*
 
 EARS acceptance:
 > WHEN a backend handler returns an availability error, the system SHALL
@@ -440,7 +440,7 @@ def _pass_capability(plan: ActionPlan) -> list[PreflightFlag]:
     flags = []
     capabilities = cmd_capabilities()  # existing function
     for step in plan.steps:
-        # Mapping defined in Task 1.2: {"code_edit": "serena", "llm_call": "cross_llm", ...}
+        # Mapping defined in Task 1.2: {"code_edit": "code_editing", "llm_call": "llm_consultation", ...}
         cap = capabilities.get(HANDLER_TO_CAPABILITY[step.handler])
         if cap is None or cap["status"] == "unavailable":
             flags.append(PreflightFlag(
@@ -901,7 +901,6 @@ volition/
     mcp-shodan/        <- existing backend
     openai-websearch-mcp/ <- existing backend
     mcp-server-openai/ <- existing backend
-    serena/            <- existing backend
   tests/
     test_classify.py   <- Phase 1 tests
     test_planner.py    <- Phase 2 tests

@@ -29,7 +29,7 @@ python3 rhetoric/scripts/rhetoric.py plan "Rust is best for all backends" --cont
 python3 rhetoric/scripts/rhetoric.py plan "Microservices improve reliability" --no-bridge
 ```
 
-**Requires (for `plan` only):** Any one of `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, or `OLLAMA_URL` (`--provider` / `--model` optional).
+**Requires (for `plan` only):** Any one of `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `OLLAMA_URL`, or `INCEPTION_API_KEY` (`--provider inception|openai|openrouter|deepseek|ollama` / `--model` optional).
 
 **Options:**
 - `--no-bridge`: Skip analogy bridge generation
@@ -64,7 +64,7 @@ The engine runs four deterministic validation passes (no LLM calls):
 ## Optional Credentials (`plan` Command Only)
 
 ```bash
-OPENAI_API_KEY=...      # or OPENROUTER_API_KEY, DEEPSEEK_API_KEY, or OLLAMA_URL
+OPENAI_API_KEY=...      # or OPENROUTER_API_KEY, DEEPSEEK_API_KEY, OLLAMA_URL, or INCEPTION_API_KEY
 ```
 
 The `validate` and `demo` commands require no API keys or network access.

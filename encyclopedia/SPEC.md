@@ -319,7 +319,7 @@ class ProcessedQuery:
     corrections: list[Correction]  # What was corrected and why
     expanded: ExpandedQuery    # Term groups with synonyms
     text_for_embedding: str    # Corrected only — no synonym noise
-    query_type: str            # library_docs | general_search | code_context | repository
+    query_type: str            # library_docs | general_search | code_context
     repo_hint: str | None      # Extracted repo:owner/name
     cleaned_query: str         # After prefix/hint removal
     suggestions: list[str]     # Human-readable tips ("k8s = kubernetes")
@@ -467,7 +467,6 @@ constant (default 60), and `rankᵢ(d)` is the document's position in source
 | library_docs | 0.50 | 0.35 | — | — | — | 0.15 |
 | general_search | — | 0.30 | 0.30 | 0.10 | 0.10 | 0.20 |
 | code_context | — | 0.30 | — | — | — | 0.70 |
-| repository | — | — | — | — | — | 1.00 |
 
 **Weight rationale:** Context7 dominates `library_docs` because it has
 curated, version-specific documentation — the highest-signal source for
@@ -475,7 +474,7 @@ that query type. For `general_search`, Exa and Perplexity are balanced
 because neither consistently outperforms the other. `local_corpus` carries
 a smaller weight (`0.15`/`0.20`) on `library_docs` and `general_search` for
 explicit local-plus-web or zero-key offline fallback queries, and dominates
-`code_context` and `repository` because it has direct, offline access to
+`code_context` because it has direct, offline access to
 the indexed repository.
 
 **Fallback:** When weights are unavailable for a query type (unknown or custom),

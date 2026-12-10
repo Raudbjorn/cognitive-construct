@@ -335,7 +335,6 @@ _FALLBACK_WEIGHTS: dict[str, dict[str, float]] = {
     "library_docs": {"context7": 0.50, "exa": 0.35, "local_corpus": 0.15},
     "general_search": {"exa": 0.30, "perplexity": 0.30, "local_corpus": 0.20, "kagi": 0.10, "searxng": 0.10},
     "code_context": {"local_corpus": 0.70, "exa": 0.30},
-    "repository": {"local_corpus": 1.0},
 }
 
 _DEFAULT_WEIGHTS: dict[str, float] = {"exa": 0.34, "perplexity": 0.33, "context7": 0.33}

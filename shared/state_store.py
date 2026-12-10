@@ -965,7 +965,19 @@ def publish_event(
 
     Returns True if persisted, False if rejected by membrane or storage failed.
     """
-    if membrane is not None and not membrane.validate_emission(event):
+    if membrane is None:
+        from .membrane import get_membrane
+
+        membrane = get_membrane(event.source_skill)
+        if membrane is None:
+            logger.warning(
+                "No membrane for source_skill=%r; rejecting %s",
+                event.source_skill,
+                event.event_type,
+            )
+            return False
+
+    if not membrane.validate_emission(event):
         logger.debug("Membrane %s rejected event %s", getattr(membrane, "name", "?"), event.event_type)
         return False
 

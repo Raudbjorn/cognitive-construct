@@ -16,14 +16,13 @@ dependencies:
 
 **Encyclopedia** is the knowledge skill of the Cognitive Construct. It aggregates multiple information sources into a unified, reliable interface: library documentation via Context7, web search via Exa, Perplexity, and (optionally) Kagi, offline code analysis via a local SQLite FTS5 corpus, and the optional SearXNG meta-search source.
 
-The retrieval pipeline processes every query through six phases:
+The retrieval pipeline processes every query through five phases:
 
 1. **Query Preprocessing** — spelling correction, synonym expansion, per-backend query adaptation
 2. **RRF Fusion** — Reciprocal Rank Fusion treats cross-source agreement as signal, not noise
 3. **Source Health** — circuit breakers track per-source failures with automatic recovery probing
 4. **Semantic Cache** — embedding similarity avoids redundant queries for near-duplicate inputs
 5. **Source Profiling** — rolling window metrics enable adaptive weight adjustment per source
-6. **Integration** — verbose diagnostics, dry-run mode, and inter-skill synergies
 
 Each phase degrades gracefully via import guards — if a dependency is missing, the phase is skipped and the pipeline continues with reduced capability.
 
@@ -39,7 +38,7 @@ python3 scripts/encyclopedia.py search "k8s auth" --dry-run
 ```
 
 **Offline behaviour:** once at least one directory is indexed (`encyclopedia.py index .`),
-`local_corpus` serves `code_context` and `repository` directly AND acts as an automatic
+`local_corpus` serves `code_context` directly AND acts as an automatic
 zero-key fallback on `general_search` and `library_docs` whenever no hosted search provider
 is configured (so keyed web searches are never blended with local files). If the local
 corpus is empty and no search keys are configured, `search` exits `78` (`configuration_required`):
@@ -135,6 +134,45 @@ python3 scripts/encyclopedia.py code "github.com/owner/repo" "how does authentic
 {"status": "success", "repository": "owner/repo", "analysis": "..."}
 ```
 
+### `index <path>`
+Index a local directory into the offline SQLite FTS5 local corpus.
+
+```bash
+python3 scripts/encyclopedia.py index .
+```
+
+**Options:**
+- `--force`: Re-index (deletes existing data first)
+
+**Output:**
+```json
+{"status": "success", "root": "/abs/path", "indexed": 42, "skipped": 0, "pruned": 0, "documents": 1}
+```
+
+### `index-list`
+List the directories currently indexed in the local corpus.
+
+```bash
+python3 scripts/encyclopedia.py index-list
+```
+
+**Output:**
+```json
+{"status": "success", "repositories": [{"name": "/abs/path", "path": "/abs/path", "documents": 42, "last_indexed_at": "..."}]}
+```
+
+### `index-delete <path>`
+Remove an indexed directory from the local corpus.
+
+```bash
+python3 scripts/encyclopedia.py index-delete /abs/path
+```
+
+**Output:**
+```json
+{"status": "success", "path": "/abs/path", "deleted": true}
+```
+
 ## Architecture
 
 ### Query Preprocessing (Phase 1)
@@ -197,7 +235,6 @@ Encyclopedia classifies queries and routes to appropriate sources:
 | `library_docs` | context7 | exa, perplexity, local corpus (offline fallback) |
 | `general_search` | exa, perplexity | kagi (flagged), searxng, local corpus (offline fallback) |
 | `code_context` | local corpus | exa |
-| `repository` | local corpus | — |
 
 **Classification Strategy:**
 1. Explicit type hint: `"doc: React"` or `"code: auth.py"` override routing.
@@ -324,7 +361,6 @@ Encyclopedia's 7 inviolable rules are defined in `constitution.md`:
 - `scripts/source_health.py`: Circuit breaker and health registry
 - `scripts/semantic_cache.py`: Embedding similarity cache with LRU eviction
 - `scripts/source_profiler.py`: Rolling window metrics and adaptive weights
-- `scripts/anime-mori/`: Vendored persistent codebase intelligence (TS+Rust)
 - `constitution.md`: Inviolable rules governing the knowledge substrate
 - `SPEC.md`: Technical specification (design rationale and phase details)
 - `~/.encyclopedia/cache/semantic_cache.jsonl`: Persisted cache entries

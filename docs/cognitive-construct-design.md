@@ -37,7 +37,7 @@ Each skill wraps multiple backends behind an opaque CLI interface, enabling Clau
         │                │                │              │
         ▼                ▼                ▼              ▼
 ┌───────────────┐ ┌───────────────┐ ┌───────────────┐ ┌───────────────┐
-│ context7      │ │ ai-counsel    │ │ memory_libsql │ │ serena (LSP)  │
+│ context7      │ │ ai-counsel    │ │ memory_libsql │ │ ast locator   │
 │ exa           │ │ sequential-   │ │ mem0/openem.  │ │ cross-llm-mcp │
 │ perplexity    │ │   thinking    │ │ JSONL context │ │ websearch     │
 │ local corpus  │ │ vibe-check    │ │               │ │ shodan        │
@@ -185,7 +185,7 @@ inland-empire.py stats
 Executive skill that transforms intent into action.
 
 **Backends:**
-- `serena` — LSP-powered semantic code editing
+- `ast_symbol_locator` — local stdlib AST symbol location (locate-only, never writes)
 - `cross-llm-mcp` — Multi-provider LLM consultation
 - `openai-websearch-mcp` — Reasoning-enhanced web search
 - `mcp-shodan` — Security reconnaissance (rate-limited, requires confirmation)
@@ -209,31 +209,30 @@ volition.py capabilities
 
 ### Required Credentials
 
-```bash
-# Encyclopedia (at least one required)
-EXA_API_KEY=...
-PERPLEXITY_API_KEY=...
-
-# Rhetoric (at least two required for deliberation)
-OPENAI_API_KEY=...
-ANTHROPIC_API_KEY=...
-
-# Inland Empire (at least one for pattern_memory)
-MEM0_API_KEY=...  # or POSTGRES_URL
-```
+None. Every skill has a zero-credential core capability (`scripts/setup.py`
+`SKILL_CORE_CAPABILITY`, `shared/config_check.py` `SKILL_PROVIDER_VARS`):
+Encyclopedia `local_corpus`, Rhetoric `validate`, Volition `code_edit`,
+Inland Empire `default`. The keys below only unlock optional external adapters.
 
 ### Optional Credentials
 
 ```bash
-# Encyclopedia extras
+# Encyclopedia — hosted search adapters
+EXA_API_KEY=...
+PERPLEXITY_API_KEY=...
 CONTEXT7_API_KEY=...      # Higher rate limits
 KAGI_API_KEY=...          # Closed beta
 SEARXNG_URL=...           # Self-hosted
 
-# Rhetoric extras
+# Rhetoric — `plan` only (any one provider)
+OPENAI_API_KEY=...
+ANTHROPIC_API_KEY=...
 OPENROUTER_API_KEY=...
 GOOGLE_CLOUD_API_KEY=...
 OLLAMA_URL=...
+
+# Inland Empire — optional cloud memory
+MEM0_API_KEY=...  # or POSTGRES_URL
 
 # Volition extras
 SHODAN_API_KEY=...

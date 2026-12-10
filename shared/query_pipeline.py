@@ -106,7 +106,7 @@ class ProcessedQuery:
     Synonym expansion adds noise to embeddings."""
 
     query_type: str
-    """Classified query type for routing: library_docs | general_search | code_context | repository."""
+    """Classified query type for routing: library_docs | general_search | code_context."""
 
     repo_hint: str | None
     """Extracted ``repo:owner/name`` or ``repo:name`` hint, if present."""

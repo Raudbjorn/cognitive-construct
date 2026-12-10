@@ -6,7 +6,7 @@
 
 **Volition** is the executive skill that transforms intent into action. It provides a unified interface for:
 
-- **Semantic code editing** via LSP-powered tools (Serena)
+- **Code symbol location** via the local AST symbol locator (no language server)
 - **LLM consultation** with automatic provider routing (cross-llm-mcp)
 - **Web search** with reasoning models (openai-websearch-mcp)
 - **Security reconnaissance** with safety constraints (mcp-shodan)
@@ -88,7 +88,7 @@ All commands return structured JSON:
 
 | Capability | Backend | Status |
 |------------|---------|--------|
-| Code Editing | [Serena](https://github.com/oraios/serena) | LSP-powered |
+| Code Editing | `ast_symbol_locator` (local AST) | Locate-only, never writes |
 | LLM Consultation | cross-llm-mcp | Multi-provider |
 | Web Search | openai-websearch-mcp | Reasoning models |
 | Security Queries | mcp-shodan | Rate-limited |

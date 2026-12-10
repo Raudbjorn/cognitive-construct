@@ -34,6 +34,7 @@ from enum import Enum
 from typing import Any, Callable, Dict, Optional, Set, Union
 
 from .events import Event, EventFilter, EventType
+from .registry import SKILLS, SYSTEM_SKILL
 
 
 class Priority(str, Enum):
@@ -443,12 +444,35 @@ def create_inland_empire_membrane() -> Membrane:
     )
 
 
-# Registry of skill membranes
+def create_system_membrane() -> Membrane:
+    """Create the default membrane for the system pseudo-skill."""
+    return Membrane(
+        name=SYSTEM_SKILL,
+        absorbs=[],
+        emits={
+            EventType.SYSTEM_SKILL_STARTED,
+            EventType.SYSTEM_SKILL_STOPPED,
+            EventType.SYSTEM_ERROR,
+            EventType.FEEDBACK_USEFUL,
+            EventType.FEEDBACK_NOT_USEFUL,
+            EventType.FEEDBACK_PARTIAL,
+            EventType.FEEDBACK_TIMEOUT,
+        },
+    )
+
+
+_MEMBRANE_FACTORIES: dict[str, Callable[[], Membrane]] = {
+    "volition": create_volition_membrane,
+    "rhetoric": create_rhetoric_membrane,
+    "encyclopedia": create_encyclopedia_membrane,
+    "inland-empire": create_inland_empire_membrane,
+    SYSTEM_SKILL: create_system_membrane,
+}
+
+# Registry of skill membranes. A registered skill with no factory raises
+# KeyError at import: a membrane-less skill must never publish events.
 SKILL_MEMBRANES: Dict[str, Membrane] = {
-    "volition": create_volition_membrane(),
-    "rhetoric": create_rhetoric_membrane(),
-    "encyclopedia": create_encyclopedia_membrane(),
-    "inland-empire": create_inland_empire_membrane(),
+    name: _MEMBRANE_FACTORIES[name]() for name in (*SKILLS, SYSTEM_SKILL)
 }
 
 

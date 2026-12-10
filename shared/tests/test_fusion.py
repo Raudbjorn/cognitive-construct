@@ -250,7 +250,7 @@ class TestUtilities:
 
 class TestEncyclopediaWeights:
     def test_all_query_types_have_weights(self) -> None:
-        for qt in ["library_docs", "general_search", "code_context", "repository"]:
+        for qt in ["library_docs", "general_search", "code_context"]:
             weights = get_source_weights(qt)
             assert len(weights) > 0
             assert all(v > 0 for v in weights.values())

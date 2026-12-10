@@ -21,7 +21,7 @@ python3 rhetoric/scripts/rhetoric.py plan "PostgreSQL 16 improves performance fo
 
 | Command | API Required | Description |
 |---------|--------------|-------------|
-| `plan` | OpenAI / OpenRouter / DeepSeek / Ollama | Decompose + validate + strategize |
+| `plan` | OpenAI / OpenRouter / DeepSeek / Ollama / Inception | Decompose + validate + strategize |
 | `validate` | none | Validate a JSON argument graph |
 | `demo` | none | Run built-in demo cases |
 
@@ -59,7 +59,7 @@ The engine runs four passes on every argument graph — pure functions, no LLM c
 
 ```bash
 # Only needed for 'plan' command (any one provider)
-OPENAI_API_KEY=...      # or OPENROUTER_API_KEY, DEEPSEEK_API_KEY, or OLLAMA_URL
+OPENAI_API_KEY=...      # or OPENROUTER_API_KEY, DEEPSEEK_API_KEY, OLLAMA_URL, or INCEPTION_API_KEY
 ```
 
 The `validate` and `demo` commands require no API keys or network access.

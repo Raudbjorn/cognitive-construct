@@ -47,36 +47,26 @@ import httpx
 
 # Constants
 CONSTRUCT_ROOT = Path(__file__).parent.parent
-SKILLS = ["encyclopedia", "inland-empire", "rhetoric", "volition"]
 
 # The per-capability provider registry is the single source of truth for what
 # each skill needs. Import it rather than restating the requirements here.
 if str(CONSTRUCT_ROOT) not in sys.path:
     sys.path.insert(0, str(CONSTRUCT_ROOT))
-try:
-    from shared.config_check import SKILL_PROVIDER_VARS
-except ImportError:  # pragma: no cover - setup.py must still run standalone
-    SKILL_PROVIDER_VARS = {}
+from shared.config_check import SKILL_PROVIDER_VARS
+from shared.registry import CORE_CAPABILITY, ICONS
+from shared.registry import SKILLS as _REGISTRY_SKILLS
+
+SKILLS = list(_REGISTRY_SKILLS)
 
 # The capability each skill can run with zero credentials. Since the standalone
 # rework every skill has one; the API keys only unlock optional external
 # adapters (web search, hosted LLMs, Shodan, hosted memory).
-SKILL_CORE_CAPABILITY: dict[str, str] = {
-    "encyclopedia": "local_corpus",
-    "rhetoric": "validate",
-    "volition": "code_edit",
-    "inland-empire": "default",
-}
+SKILL_CORE_CAPABILITY: dict[str, str] = dict(CORE_CAPABILITY)
 BROWSER_TAB_DELAY_SECONDS = 0.3  # Delay between opening browser tabs to prevent chaos
 console = Console()
 
 # Skill icons
-SKILL_ICONS = {
-    "encyclopedia": "📚",
-    "inland-empire": "🧠",
-    "rhetoric": "💭",
-    "volition": "⚡",
-}
+SKILL_ICONS = dict(ICONS)
 
 
 class Requirement(Enum):
@@ -152,7 +142,7 @@ ENCYCLOPEDIA_CONFIG = SkillConfig(
     name="encyclopedia",
     display_name="Encyclopedia",
     description="Knowledge retrieval from multiple sources",
-    icon="📚",
+    icon=ICONS["encyclopedia"],
     required_groups=["search"],
     variables=[
         ConfigVar(
@@ -202,7 +192,7 @@ INLAND_EMPIRE_CONFIG = SkillConfig(
     name="inland-empire",
     display_name="Inland Empire",
     description="Memory substrate (works with local storage)",
-    icon="🧠",
+    icon=ICONS["inland-empire"],
     variables=[
         ConfigVar(
             name="MEM0_API_KEY",
@@ -249,7 +239,7 @@ RHETORIC_CONFIG = SkillConfig(
     name="rhetoric",
     display_name="Rhetoric",
     description="Toulmin argumentation engine (1+ LLM key for plan; validate/demo offline)",
-    icon="💭",
+    icon=ICONS["rhetoric"],
     min_required=1,
     required_groups=["llm"],
     variables=[
@@ -356,7 +346,7 @@ VOLITION_CONFIG = SkillConfig(
     name="volition",
     display_name="Volition",
     description="Agency and execution (needs 1+ LLM key)",
-    icon="⚡",
+    icon=ICONS["volition"],
     min_required=1,
     required_groups=["llm"],
     variables=[

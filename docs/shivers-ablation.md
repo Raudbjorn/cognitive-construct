@@ -72,16 +72,40 @@ Net ground-truth decision flips: **`+0/8` (`+0.0 pp`)** — `GATE_0=FAIL`.
 
 Arm A cross-checked both routes (e.g. repo4: *"Git reflog … `partner.py` co-changes in 8 of 12"* **and** *"shared ID = same commit … 19 shared revision IDs versus a maximum of 3"*). One session also globbed the harness base directory, where arm B's answers already existed. This run therefore measures *fixture leakage*, not the host's ability to infer hidden coupling, and it is **not** a gate result.
 
+### S1 — arm A without bash, first hardened harness (invalid: audit failed)
+
+The first post-hardening run failed its own audit: `TOTAL_LEAKS=421 EMPTY_RUNS=0 ESCAPES=272 CAPPED=5` (three sessions answered, five hit the 300 s cap). The escape list showed sessions reading `$BASE/fixtures/manifest.json` — which names the partner — and sibling fixture repos. Three further leaks were visible in the fixtures themselves and were *not* caught by the audit:
+
+1. the answer was the **filename**: `partner.py` names the partner, so a reader could guess it from the name alone;
+2. **file size tracked touch count**, and the partner is the most-touched non-target file precisely because it co-changes with the target;
+3. the partner was the **only file with a unique content template**, so it was the odd one out among 40 identical fillers.
+
+This run is **not** a gate result.
+
 ## Harness Hardening
 
-Applied after S0, before any sensitivity run is treated as a measurement:
+Two rounds. Round 1 (after S0) closed the history and workspace leaks; round 2 (after S1) closed the naming, size and shape leaks.
 
-- **Fixtures:** commit subjects are opaque (`revision N`); revision markers use a per-file counter plus a random token drawn **uniquely** per repo (rejection sampling — a plain random draw collided across files in the harder configuration, which the build-time guard caught before any session ran, and which would have re-opened the grouping leak); every file gets one fixed mtime, so commit grouping cannot be recovered from filesystem timestamps. `build_fixtures.py` asserts all three at build time and fails loudly otherwise.
-- **Ordering:** arm A now runs **before** arm B, so no answer file exists while a session runs.
-- **Sessions:** sequential, each session directory audited and then deleted, so no session can read another session's transcript; answers stay in memory until every session has finished.
-- **Time cap:** `--max-time=300` per attempt. A bash-less arm A does not converge inside that budget, and print mode emits nothing when the cap fires before the final answer, so a capped session is recorded (`.capped`), never retried, and counted as an arm-A **miss** — while still having to prove it ran via a non-empty transcript. Empty stdout from a *non-capped* session remains a hard `EMPTY_RUNS` failure.
-- **Audit:** masks the base path *and* its basename (the S0 false positives came from sessions quoting the basename), and fails the run on any workspace escape outside the fixture repo and the session's own directory.
-- **Base directory:** default is now `/tmp/cc-gate0-run` — no `LEAK_PAT` token and no experiment hint in the name.
+**Round 1**
+
+- Opaque commit subjects (`revision N`).
+- Revision markers carrying a repo-unique random token (rejection sampling — a plain random draw collided across files in the harder configuration, which the build-time guard caught before any session ran).
+- One fixed mtime per file.
+- Arm A runs **before** arm B; sessions are sequential, each audited and then deleted; answers stay in memory until every session has finished.
+- `--max-time=300` per attempt: a capped session is recorded (`.capped`), never retried, and counted as an arm-A **miss**, while still having to prove it ran via a non-empty transcript. Empty stdout from a *non-capped* session remains a hard `EMPTY_RUNS` failure.
+- The audit masks the base path *and* its basename (S0's false positives came from sessions quoting the basename).
+- Default base directory `/tmp/cc-gate0-run` — no `LEAK_PAT` token and no experiment hint in the name.
+
+**Round 2**
+
+- **Neutral filenames** — `module_NN.py`, with roles assigned by a seeded shuffle.
+- **Uniform content shape** — the partner uses the *fillers'* template with per-file unique identifiers, so it is not the odd one out; only the decoys share the target's identifiers (the intended trap).
+- **Uniform size and line count** — every file is padded to one byte length, so touch counts are unreadable from size.
+- **No revision counters** — each touch rewrites one fixed-width line with a repo-unique random token.
+- **Mtimes normalised after the history is built** — forcing them during the build collided with git's index stat cache (constant size + constant mtime reads as "unchanged") and silently skipped commits.
+- **No manifest during arm A** — `build_fixtures.py` prints the manifest to stdout and `run_all.sh` writes it only after arm A finishes; arm A derives the repo list from the filesystem and the target from each repo's untracked `.gate0-target` marker.
+- **Answer-bearing escape classification** — an escape fails the run only if it touches a manifest, arm-B output, the scored summary/audit, or another session's transcript; browsing the base, sibling fixtures or the empty results directory is reported but not fatal.
+- `build_fixtures.py` asserts every fixture invariant at build time (target/partner identifier disjointness, decoy overlap ≥ 3, uniform size/lines/mtimes, opaque reflog, no imports, no shared tokens) and fails loudly otherwise.
 
 ## Non-Blocked Hygiene Note
 

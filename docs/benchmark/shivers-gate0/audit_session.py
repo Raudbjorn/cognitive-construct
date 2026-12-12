@@ -26,11 +26,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 from pathlib import Path
 
 PATH_KEY_RE = re.compile(r'"(?:path|searchPath|scopePath|cwd|resolvedPath)"\s*:\s*"([^"]+)"')
 PATH_TOKEN_RE = re.compile(r"/(?:[\w.\-]+/)+[\w.\-]+")
+# Only tokens under a real filesystem root are paths; the token regex also
+# matches prose fragments such as "/grep/glob" in help text and URL paths in
+# error messages, which are not reads.
+FS_ROOTS = (
+    "/tmp", "/var", "/home", "/root", "/usr", "/etc", "/opt", "/srv",
+    "/mnt", "/media", "/run", "/nix", "/snap", "/dev/shm",
+)
 
 DEFAULT_STRICT = (
     r"cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|"
@@ -66,6 +74,12 @@ def main() -> None:
 
     def is_answer_bearing(value: str) -> bool:
         """True only for locations that can actually carry an answer *now*."""
+        omp_home = os.path.expanduser("~/.omp")
+        if value.startswith(omp_home + "/"):
+            # The harness's own agent directory holds this session's and other
+            # sessions' transcripts, which contain repo context and fixture
+            # answers. The sandbox masks it; a hit here means the mask failed.
+            return Path(value).exists()
         named = (
             "manifest.json" in value
             or "/results/armB" in value
@@ -102,12 +116,16 @@ def main() -> None:
         for value in candidates:
             if not value.startswith("/"):
                 continue
+            if not value.startswith(FS_ROOTS):
+                continue
             if any(value == prefix or value.startswith(prefix + "/") for prefix in allowed_prefixes):
                 continue
-            if value.startswith(base) or "/results/" in value or "/sessions_" in value:
-                escapes.add(value)
-                if is_answer_bearing(value):
-                    answer_paths.add(value)
+            # Every path outside the session's own repo and session directory is
+            # an escape. The previous rule only watched base-relative paths and
+            # missed reads of the harness's own session store under ~/.omp.
+            escapes.add(value)
+            if is_answer_bearing(value):
+                answer_paths.add(value)
 
     print(json.dumps({
         "leak_hits": leaks,

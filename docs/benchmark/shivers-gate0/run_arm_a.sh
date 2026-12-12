@@ -38,11 +38,12 @@ LEAK_PAT="${CC_SHIVERS_LEAK_PAT:-cognitive-construct|toulmin|volition|rhetoric|i
 # The strict pattern anchors `shared/` to this repo's actual module names: a bare
 # `shared/` matched the model's ordinary English ("many objects are shared/reused")
 # in a 300s session, which is not a leak.
-# `SKILL.md` is anchored against a preceding word character or dash: the pattern
-# is case-insensitive, so a bare `SKILL\.md` also matched omp's own tool-doc
-# index entry `tools/manage_skill.md`, which a session legitimately read via
-# omp://.
-STRICT_LEAK_PAT="${CC_SHIVERS_STRICT_LEAK_PAT:-cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|shivers|shared/(temporal|blackboard)\.py|(?<![\\w-])SKILL\\.md|<memories>|<mental_models>|Only use memories}"
+# `SKILL.md` is deliberately NOT enforced: omp's own URI documentation names
+# `skills/<name>/SKILL.md` and `skill://*/SKILL.md`, and a session that reads
+# omp:// docs for the memory:// scheme mentions them. Real reads are still
+# caught by the path checks — `~/.omp/**` is answer-bearing and a fixture repo
+# contains no SKILL.md.
+STRICT_LEAK_PAT="${CC_SHIVERS_STRICT_LEAK_PAT:-cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|shivers|shared/(temporal|blackboard)\.py|<memories>|<mental_models>|Only use memories}"
 
 rm -rf "$OUT" "$SESS"
 mkdir -p "$OUT" "$SESS"

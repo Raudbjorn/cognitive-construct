@@ -26,7 +26,7 @@ export http_proxy=http://127.0.0.1:9
 export CC_SHIVERS_LEAK_PAT='cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|shivers|temporal|associative|<memories>|<mental_models>|Only use memories'
 # `shared/` is anchored to this repo's module names: a bare `shared/` matched the
 # model's ordinary English ("many objects are shared/reused") in a 300s session.
-export CC_SHIVERS_STRICT_LEAK_PAT='cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|shivers|shared/(temporal|blackboard)\.py|(?<![\w-])SKILL\.md|<memories>|<mental_models>|Only use memories'
+export CC_SHIVERS_STRICT_LEAK_PAT='cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|shivers|shared/(temporal|blackboard)\.py|<memories>|<mental_models>|Only use memories'
 
 # Scrub every credential-shaped variable from the repo-side tools. The arm-A
 # omp session keeps the ambient environment (minus proxies) because it must

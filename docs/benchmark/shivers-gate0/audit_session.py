@@ -42,7 +42,8 @@ FS_ROOTS = (
 
 DEFAULT_STRICT = (
     r"cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|"
-    r"shivers|shared/|SKILL\.md|<memories>|<mental_models>|Only use memories"
+    r"shivers|shared/(temporal|blackboard)\.py|SKILL\.md|"
+    r"<memories>|<mental_models>|Only use memories"
 )
 
 
@@ -68,6 +69,7 @@ def main() -> None:
     breakdown: dict[str, int] = {}
     escapes: set[str] = set()
     answer_paths: set[str] = set()
+    strict_samples: list[str] = []
     transcript_bytes = 0
 
     sessions_root = f"{base}/sessions_armA"
@@ -111,6 +113,15 @@ def main() -> None:
             token = match.group(0).lower()
             breakdown[token] = breakdown.get(token, 0) + 1
         leaks_strict += len(strict.findall(masked))
+        # A bare count cannot be judged: a strict token may be the model
+        # reasoning about a generic concept or a real leak. Keep a few
+        # surrounding snippets so the hit can be adjudicated from the report.
+        for match in strict.finditer(masked):
+            if len(strict_samples) >= 4:
+                break
+            start = max(0, match.start() - 120)
+            end = min(len(masked), match.end() + 120)
+            strict_samples.append(masked[start:end].replace("\n", " "))
 
         candidates = set(PATH_KEY_RE.findall(text)) | set(PATH_TOKEN_RE.findall(text))
         for value in candidates:
@@ -131,6 +142,7 @@ def main() -> None:
         "leak_hits": leaks,
         "leak_hits_strict": leaks_strict,
         "leak_breakdown": breakdown,
+        "strict_samples": strict_samples,
         "escape_paths": sorted(escapes),
         "answer_paths": sorted(answer_paths),
         "transcript_bytes": transcript_bytes,

@@ -35,7 +35,10 @@ LEAK_PAT="${CC_SHIVERS_LEAK_PAT:-cognitive-construct|toulmin|volition|rhetoric|i
 # The broad pattern above contains bare words ("temporal", "associative") that a
 # model reasoning about co-change uses constantly. Enforcement uses the strict
 # repo-identifier pattern; the broad count is reported for context.
-STRICT_LEAK_PAT="${CC_SHIVERS_STRICT_LEAK_PAT:-cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|shivers|shared/|SKILL\.md|<memories>|<mental_models>|Only use memories}"
+# The strict pattern anchors `shared/` to this repo's actual module names: a bare
+# `shared/` matched the model's ordinary English ("many objects are shared/reused")
+# in a 300s session, which is not a leak.
+STRICT_LEAK_PAT="${CC_SHIVERS_STRICT_LEAK_PAT:-cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|shivers|shared/(temporal|blackboard)\.py|SKILL\.md|<memories>|<mental_models>|Only use memories}"
 
 rm -rf "$OUT" "$SESS"
 mkdir -p "$OUT" "$SESS"

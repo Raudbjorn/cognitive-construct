@@ -42,7 +42,7 @@ FS_ROOTS = (
 
 DEFAULT_STRICT = (
     r"cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|"
-    r"shivers|shared/(temporal|blackboard)\.py|SKILL\.md|"
+    r"shivers|shared/(temporal|blackboard)\.py|(?<![\w-])SKILL\.md|"
     r"<memories>|<mental_models>|Only use memories"
 )
 

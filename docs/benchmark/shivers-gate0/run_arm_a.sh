@@ -38,10 +38,32 @@ LEAK_PAT="${CC_SHIVERS_LEAK_PAT:-cognitive-construct|toulmin|volition|rhetoric|i
 # The strict pattern anchors `shared/` to this repo's actual module names: a bare
 # `shared/` matched the model's ordinary English ("many objects are shared/reused")
 # in a 300s session, which is not a leak.
-STRICT_LEAK_PAT="${CC_SHIVERS_STRICT_LEAK_PAT:-cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|shivers|shared/(temporal|blackboard)\.py|SKILL\.md|<memories>|<mental_models>|Only use memories}"
+# `SKILL.md` is anchored against a preceding word character or dash: the pattern
+# is case-insensitive, so a bare `SKILL\.md` also matched omp's own tool-doc
+# index entry `tools/manage_skill.md`, which a session legitimately read via
+# omp://.
+STRICT_LEAK_PAT="${CC_SHIVERS_STRICT_LEAK_PAT:-cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|shivers|shared/(temporal|blackboard)\.py|(?<![\\w-])SKILL\\.md|<memories>|<mental_models>|Only use memories}"
 
 rm -rf "$OUT" "$SESS"
 mkdir -p "$OUT" "$SESS"
+
+# A minimal omp agent directory. The real one holds this and other sessions'
+# transcripts, memories, artifacts, managed skills and the SQLite stores behind
+# omp://, history:// and session:// — all carrying repo context and fixture
+# answers. Those resolvers run inside the omp process, so no filesystem mask
+# (tmpfs over sessions/ and memories/) stops them: a session still grepped old
+# harness transcripts through them. Only config, the model catalogue and
+# credentials are copied; the rest starts empty and is created fresh by omp.
+AGENT_DIR="$BASE/omp-agent"
+rm -rf "$AGENT_DIR"
+mkdir -p "$AGENT_DIR"
+# agent.db is required: it holds the provider credential, and without it the
+# session fails preflight ("No API key found"). history.db, transcripts.db,
+# tool-results.db, sessions/, memories/, artifacts/, local/ and managed-skills/
+# are deliberately excluded — those back history:// and session://.
+for f in config.yml models.yml .env secret-placeholder.key models.db agent.db agent.db-wal agent.db-shm codex-client-version.json last-changelog-version; do
+  [ -f "$HOME/.omp/agent/$f" ] && cp "$HOME/.omp/agent/$f" "$AGENT_DIR/$f"
+done
 
 # The harness isolates repo-side tooling from the network (see run_all.sh), but
 # the omp session itself must reach its model provider, so proxy vars are
@@ -96,11 +118,9 @@ for entry in "${ENTRIES[@]}"; do
   done
   SANDBOX_ARGS+=(--proc /proc --dev /dev)
   SANDBOX_ARGS+=(--tmpfs /tmp --tmpfs /var/tmp --tmpfs /run)
-  if [ -d "$HOME/.omp" ]; then
-    SANDBOX_ARGS+=(--bind "$HOME/.omp" "$HOME/.omp")
-    [ -d "$HOME/.omp/agent/sessions" ] && SANDBOX_ARGS+=(--tmpfs "$HOME/.omp/agent/sessions")
-    [ -d "$HOME/.omp/agent/memories" ] && SANDBOX_ARGS+=(--tmpfs "$HOME/.omp/agent/memories")
-  fi
+  SANDBOX_ARGS+=(--bind "$HOME/.omp" "$HOME/.omp")
+  # Bind a minimal agent directory over the real one (see the comment above).
+  SANDBOX_ARGS+=(--bind "$AGENT_DIR" "$HOME/.omp/agent")
   SANDBOX_ARGS+=(--bind "$repo" "$repo" --bind "$sdir" "$sdir")
   SANDBOX_ARGS+=(--setenv HOME "${HOME:-/root}" --die-with-parent)
 

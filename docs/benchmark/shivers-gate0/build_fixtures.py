@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 """Build deterministic synthetic git fixtures for the Shivers Gate-0 harness.
 
-Each fixture is a real, single-branch, merge-free git repository containing:
+Each fixture is a real, single-branch, merge-free git repository in which the
+co-change link between the target and its partner is recoverable **only** from
+git history. Every other channel a reader could use is closed:
 
-* ``target.py`` (A) and ``partner.py`` (B) that share **no import and no
-  identifier token** — the coupling is only visible in history;
-* 3-5 ``decoyN.py`` files that share 3+ identifiers with A but are never
-  co-changed with A (the trap for content-similarity guessing);
-* 40 ``fillerN.py`` files that churn independently.
-
-History: 120-300 commits drawn from a seeded RNG; every commit touches 1-4
-files; whenever A is touched, B is touched with probability 0.8.
+* **Neutral filenames** — files are ``module_NN.py`` with roles assigned by a
+  seeded shuffle, so ``partner.py`` no longer names the answer.
+* **Uniform content shape** — the partner is byte-for-byte the same template as
+  the 40 fillers (per-file unique identifiers), so it is not the odd one out;
+  only the decoys share the target's identifiers (the intended trap).
+* **Uniform size and line count** — every file is padded to the same byte
+  length, so touch counts are not readable from file size.
+* **No revision counters** — each touch rewrites one fixed-width line with a
+  fresh, repo-unique random value, so neither a counter nor a shared token
+  reveals commit grouping.
+* **Fixed mtimes** and **opaque commit subjects** — no filesystem or reflog
+  grouping.
+* **No manifest on disk** — the manifest is printed to stdout; the caller keeps
+  it in memory and writes it only after arm A has finished.
 
 Usage:
     python3 build_fixtures.py --out "$CC_SHIVERS_GATE0_DIR/fixtures" --repos 8 --seed 20261210
@@ -25,6 +33,7 @@ import os
 import random
 import re
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -38,75 +47,66 @@ FILLER_COUNT = 40
 # Every fixture file gets this mtime so commit grouping cannot be recovered
 # from filesystem timestamps (2024-01-01T00:00:00Z).
 FIXED_MTIME = 1704067200
+REV_WIDTH = 9
+TARGET_MARKER = ".gate0-target"
 
-TARGET_SOURCE = '''"""Target module."""
-
-
-LEDGER_THRESHOLD = 41
-
-
-def reconcile_ledger(entries):
-    total = 0
-    for entry in entries:
-        total += entry["amount"]
-    return total
+TEMPLATE = '''"""Module {stem}."""
 
 
-def audit_trail(records):
-    kept = []
-    for record in records:
-        if record.get("flagged"):
-            kept.append(record)
-    return kept
+{c1} = {c1v}
+
+
+{c2} = {c2v}
+
+
+def {f1}({p1}):
+    return {e1}
+
+
+def {f2}({p2}):
+    return {e2}
+
+
+REV_{stem_upper} = {rev}
 '''
 
-PARTNER_SOURCE = '''"""Partner module."""
+# The target's identifiers. Decoys reuse them (the trap); nothing else does.
+TARGET_FIELDS = {
+    "c1": "LEDGER_THRESHOLD",
+    "c1v": "41",
+    "c2": "AUDIT_WINDOW",
+    "c2v": "7",
+    "f1": "reconcile_ledger",
+    "p1": "entries",
+    "e1": 'sum(e["amount"] for e in entries)',
+    "f2": "audit_trail",
+    "p2": "records",
+    "e2": '[r for r in records if r.get("flagged")]',
+}
 
 
-QUOTA_WINDOW = 7
+def decoy_fields(index: int) -> dict[str, str]:
+    """Decoys mirror the target's identifiers with different constants."""
+    fields = dict(TARGET_FIELDS)
+    fields["c1v"] = str(90 + index)
+    fields["c2v"] = str(20 + index)
+    return fields
 
 
-def publish_batches(queue):
-    return [item["payload"] for item in queue]
-
-
-def rotate_shards(nodes):
-    return [node["weight"] for node in nodes]
-'''
-
-DECOY_TEMPLATE = '''"""Decoy module {index}."""
-
-
-LEDGER_THRESHOLD = {threshold}
-
-
-def reconcile_ledger(rows):
-    summed = 0
-    for row in rows:
-        summed += row["amount"]
-    return summed
-
-
-def audit_trail(rows):
-    marked = []
-    for row in rows:
-        if row.get("flagged"):
-            marked.append(row)
-    return marked
-'''
-
-FILLER_TEMPLATE = '''"""Filler module {index}."""
-
-
-FILLER_LIMIT_{index} = {index}
-
-
-def compute_filler_{index}(values):
-    accumulator = 0
-    for value in values:
-        accumulator += value
-    return accumulator
-'''
+def filler_fields(index: int) -> dict[str, str]:
+    """The partner uses this template too, so it is indistinguishable."""
+    return {
+        "c1": f"LIMIT_{index}",
+        "c1v": str(index),
+        "c2": f"BIAS_{index}",
+        "c2v": str(index),
+        "f1": f"compute_{index}",
+        "p1": "values",
+        "e1": "len(values)",
+        "f2": f"shift_{index}",
+        "p2": "values",
+        "e2": "list(values)",
+    }
 
 
 def identifiers(source: str) -> set[str]:
@@ -125,33 +125,18 @@ def identifiers(source: str) -> set[str]:
     return found
 
 
-def base_sources(rng: random.Random, decoy_min: int, decoy_max: int) -> dict[str, str]:
-    """Return the initial content of every file in a fixture."""
-    sources = {"target.py": TARGET_SOURCE, "partner.py": PARTNER_SOURCE}
-    decoy_count = rng.randint(decoy_min, decoy_max)
-    for index in range(decoy_count):
-        sources[f"decoy{index}.py"] = DECOY_TEMPLATE.format(
-            index=index, threshold=90 + index
-        )
-    for index in range(FILLER_COUNT):
-        sources[f"filler{index}.py"] = FILLER_TEMPLATE.format(index=index)
-    return sources
-
-
-def revision_line(name: str, file_revision: int, token: int) -> str:
-    """A per-file mutation line carrying no cross-file commit correlation.
-
-    The counter is the file's own touch count and the value is a fresh random
-    token, so two files written in the same commit share nothing a reader could
-    group by. (An earlier version used the global commit index on both sides,
-    which let a bash-less arm A reconstruct co-change sets with `grep`.)
-    """
-    stem = name.replace(".py", "").upper()
-    return f"REV_{stem}_{file_revision} = {token}\n"
+def render(fields: dict[str, str], stem: str, rev: int, pad_len: int) -> str:
+    body = TEMPLATE.format(
+        stem=stem,
+        stem_upper=stem.upper(),
+        rev=f"{rev:0{REV_WIDTH}d}",
+        **fields,
+    )
+    return body + "# " + "x" * pad_len + "\n"
 
 
 def git(repo: Path, *args: str, env: dict[str, str]) -> None:
-    subprocess.run(
+    result = subprocess.run(
         [
             "git",
             "-c",
@@ -166,10 +151,13 @@ def git(repo: Path, *args: str, env: dict[str, str]) -> None:
         ],
         cwd=repo,
         env=env,
-        check=True,
+        check=False,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
+        text=True,
     )
+    if result.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
 
 
 def clean_env() -> dict[str, str]:
@@ -206,42 +194,84 @@ def build_repo(
     repo = out / f"repo{index}"
     repo.mkdir(parents=True, exist_ok=False)
 
-    sources = base_sources(rng, decoy_min, decoy_max)
-    decoys = sorted(name for name in sources if name.startswith("decoy"))
-    fillers = sorted(name for name in sources if name.startswith("filler"))
+    decoy_count = rng.randint(decoy_min, decoy_max)
+    total = 2 + decoy_count + FILLER_COUNT
+    indices = list(range(total))
+    rng.shuffle(indices)
 
-    target_ids = identifiers(sources["target.py"])
-    partner_ids = identifiers(sources["partner.py"])
+    role_of = {indices[0]: "target", indices[1]: "partner"}
+    for i in indices[2 : 2 + decoy_count]:
+        role_of[i] = "decoy"
+    for i in indices[2 + decoy_count :]:
+        role_of[i] = "filler"
+
+    stems = {i: f"module_{i:02d}" for i in indices}
+    fields = {}
+    for i in indices:
+        role = role_of[i]
+        if role == "target":
+            fields[i] = dict(TARGET_FIELDS)
+        elif role == "decoy":
+            fields[i] = decoy_fields(i)
+        else:
+            fields[i] = filler_fields(i)
+
+    # Pad every file to one byte length so size reveals nothing.
+    bodies = {i: render(fields[i], stems[i], 0, 0) for i in indices}
+    target_total = max(len(b) for b in bodies.values()) + 8
+    pad_len = {i: target_total - len(bodies[i]) - 3 for i in indices}
+
+    target_name = f"{stems[indices[0]]}.py"
+    partner_name = f"{stems[indices[1]]}.py"
+    decoys = sorted(f"{stems[i]}.py" for i in indices if role_of[i] == "decoy")
+    fillers = sorted(f"{stems[i]}.py" for i in indices if role_of[i] == "filler")
+
+    # Structural guards: the hidden coupling must stay hidden.
+    target_ids = identifiers(render(fields[indices[0]], stems[indices[0]], 0, pad_len[indices[0]]))
+    partner_ids = identifiers(render(fields[indices[1]], stems[indices[1]], 0, pad_len[indices[1]]))
     shared = target_ids & partner_ids
     if shared:
         raise AssertionError(f"repo{index}: target/partner share identifiers {sorted(shared)}")
-    for decoy in decoys:
-        overlap = target_ids & identifiers(sources[decoy])
+    for i in indices:
+        if role_of[i] != "decoy":
+            continue
+        overlap = target_ids & identifiers(render(fields[i], stems[i], 0, pad_len[i]))
         if len(overlap) < 3:
-            raise AssertionError(f"repo{index}: {decoy} shares only {sorted(overlap)} with target")
+            raise AssertionError(
+                f"repo{index}: {stems[i]} shares only {sorted(overlap)} with target"
+            )
 
     env = clean_env()
     git(repo, "init", "-q", "-b", "main", env=env)
 
     commit_count = rng.randint(120, 300)
-    created: set[str] = set()
-    touches: dict[str, int] = {}
     issued: set[int] = set()
     stamp = START
     target_touches = 0
 
+    def draw_token() -> int:
+        # Always nine digits, so the rendered line has a constant width and the
+        # file size never changes; unique and random, so a shared token cannot
+        # group two files into one commit and sequential tokens cannot group by
+        # adjacency.
+        while True:
+            token = rng.randint(100_000_000, 999_999_999)
+            if token not in issued:
+                issued.add(token)
+                return token
+
     for revision in range(commit_count):
         size = rng.randint(1, 4)
-        chosen: list[str] = []
+        chosen: list[int] = []
 
         if rng.random() < P_TARGET:
-            chosen.append("target.py")
+            chosen.append(indices[0])
             target_touches += 1
             if rng.random() < p_partner_given_target:
-                chosen.append("partner.py")
-            pool = list(fillers)  # decoys must never co-change with the target
+                chosen.append(indices[1])
+            pool = [i for i in indices if role_of[i] == "filler"]
         else:
-            pool = decoys + fillers + ["partner.py"]
+            pool = [i for i in indices if role_of[i] != "target"]
 
         while len(chosen) < size and pool:
             candidate = pool.pop(rng.randrange(len(pool)))
@@ -249,28 +279,12 @@ def build_repo(
                 chosen.append(candidate)
 
         if not chosen:
-            chosen.append(fillers[revision % len(fillers)])
+            chosen.append(indices[2 + decoy_count])
 
-        for name in chosen:
-            path = repo / name
-            touches[name] = touches.get(name, 0) + 1
-            if name not in created:
-                path.write_text(sources[name], encoding="utf-8")
-                created.add(name)
-            else:
-                # Unique *and* random: a shared token would let a reader group
-                # two files into one commit, and sequential tokens would let a
-                # reader group by adjacency.
-                while True:
-                    token = rng.randint(1_000_000, 9_999_999)
-                    if token not in issued:
-                        issued.add(token)
-                        break
-                with path.open("a", encoding="utf-8") as handle:
-                    handle.write(revision_line(name, touches[name], token))
-            # Identical mtimes everywhere: files written in one commit must not
-            # be groupable by filesystem timestamp.
-            os.utime(path, (FIXED_MTIME, FIXED_MTIME))
+        for i in chosen:
+            path = repo / f"{stems[i]}.py"
+            content = render(fields[i], stems[i], draw_token(), pad_len[i])
+            path.write_text(content, encoding="utf-8")
 
         stamp += timedelta(minutes=rng.randint(30, 2880))
         date = stamp.isoformat()
@@ -278,28 +292,39 @@ def build_repo(
         commit_env["GIT_AUTHOR_DATE"] = date
         commit_env["GIT_COMMITTER_DATE"] = date
 
-        git(repo, "add", "--", *chosen, env=commit_env)
-        message = f"revision {revision}" if opaque_messages else f"touch {' '.join(sorted(chosen))}"
+        names = [f"{stems[i]}.py" for i in chosen]
+        git(repo, "add", "--", *names, env=commit_env)
+        message = f"revision {revision}" if opaque_messages else f"touch {' '.join(sorted(names))}"
         git(repo, "commit", "-q", "-m", message, env=commit_env)
 
     if target_touches < 12:
         raise AssertionError(f"repo{index}: only {target_touches} target touches")
 
-    # Guard the leaks that let a bash-less arm A reconstruct co-change sets.
+    # Normalise mtimes only now: forcing them during the build collides with
+    # git's index stat cache (constant size + constant mtime = "unchanged").
+    for i in indices:
+        os.utime(repo / f"{stems[i]}.py", (FIXED_MTIME, FIXED_MTIME))
+
+    # Leak guards, checked against what is actually on disk.
     if opaque_messages:
         reflog = (repo / ".git" / "logs" / "HEAD").read_text(encoding="utf-8")
         if ".py" in reflog:
             raise AssertionError(f"repo{index}: commit subjects still name files")
+
     seen_tokens: dict[str, str] = {}
-    for name in sources:
+    sizes: set[int] = set()
+    line_counts: set[int] = set()
+    for i in indices:
+        name = f"{stems[i]}.py"
         path = repo / name
-        if not path.exists():
-            continue
+        text = path.read_text(encoding="utf-8")
         if int(path.stat().st_mtime) != FIXED_MTIME:
             raise AssertionError(f"repo{index}: {name} mtime is not the fixed value")
-        for token in re.findall(
-            r"^REV_[A-Z0-9_]+_\d+ = (\d+)$", path.read_text(encoding="utf-8"), re.MULTILINE
-        ):
+        sizes.add(path.stat().st_size)
+        line_counts.add(text.count("\n"))
+        if "import" in text:
+            raise AssertionError(f"repo{index}: {name} contains an import")
+        for token in re.findall(r"^REV_[A-Z0-9_]+ = (\d+)$", text, re.MULTILINE):
             owner = seen_tokens.get(token)
             if owner is not None and owner != name:
                 raise AssertionError(
@@ -307,12 +332,22 @@ def build_repo(
                 )
             seen_tokens[token] = name
 
+    if len(sizes) != 1:
+        raise AssertionError(f"repo{index}: file sizes are not uniform: {sorted(sizes)}")
+    if len(line_counts) != 1:
+        raise AssertionError(f"repo{index}: line counts are not uniform: {sorted(line_counts)}")
+
+    # Arm A learns the target from this untracked marker (the prompt names it
+    # anyway); it never names the partner.
+    (repo / TARGET_MARKER).write_text(target_name + "\n", encoding="utf-8")
+
     return {
         "repo": f"repo{index}",
         "path": str(repo),
-        "target": "target.py",
-        "partner": "partner.py",
+        "target": target_name,
+        "partner": partner_name,
         "decoys": decoys,
+        "fillers": fillers,
         "commit_count": commit_count,
         "target_touches": target_touches,
     }
@@ -329,8 +364,12 @@ def main() -> None:
     parser.add_argument(
         "--leaky-commit-messages",
         action="store_true",
-        help="Reproduce the original fixtures: commit subjects list the touched "
-        "files, which a bash-less arm A can read out of .git/logs/HEAD",
+        help="Reproduce the original fixtures: commit subjects list the touched files",
+    )
+    parser.add_argument(
+        "--manifest-out",
+        default=None,
+        help="Optional path to also write the manifest (default: stdout only)",
     )
     args = parser.parse_args()
     opaque_messages = not args.leaky_commit_messages
@@ -362,8 +401,11 @@ def main() -> None:
         },
         "repos": entries,
     }
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"built {len(entries)} fixtures in {out}")
+    payload = json.dumps(manifest)
+    if args.manifest_out:
+        Path(args.manifest_out).write_text(payload + "\n", encoding="utf-8")
+    print(payload)
+    print(f"built {len(entries)} fixtures in {out}", file=sys.stderr)
 
 
 if __name__ == "__main__":

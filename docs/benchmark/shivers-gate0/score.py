@@ -104,6 +104,7 @@ def main() -> None:
     leaks = audit.get("total_leaks")
     empty = audit.get("empty_runs")
     escapes = audit.get("escape_paths") or []
+    answer_paths = audit.get("answer_paths") or []
     capped = audit.get("capped_runs") or 0
 
     reasons: list[str] = []
@@ -117,8 +118,8 @@ def main() -> None:
         reasons.append(f"TOTAL_LEAKS={leaks}")
     if empty not in (0, None):
         reasons.append(f"EMPTY_RUNS={empty}")
-    if escapes:
-        reasons.append(f"ESCAPES={len(escapes)}")
+    if answer_paths:
+        reasons.append(f"ANSWER_PATHS={len(answer_paths)}")
 
     summary = {
         "repos": repos,
@@ -147,7 +148,8 @@ def main() -> None:
     print(f"arm_a_hits={arm_a_hits} arm_a_recall={summary['arm_a_recall']}")
     print(f"arm_b_hits={arm_b_hits} arm_b_recall={summary['arm_b_recall']}")
     print(f"net_flips={net_flips} decoy_traps={decoy_traps}")
-    print(f"TOTAL_LEAKS={leaks} EMPTY_RUNS={empty} ESCAPES={len(escapes)} CAPPED={capped}")
+    print(f"TOTAL_LEAKS={leaks} EMPTY_RUNS={empty} ESCAPES={len(escapes)} "
+          f"ANSWER_PATHS={len(audit.get('answer_paths') or [])} CAPPED={capped}")
     print(f"GATE={summary['gate']}")
     if reasons:
         print("reasons: " + "; ".join(reasons))

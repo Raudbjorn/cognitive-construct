@@ -43,7 +43,28 @@ def main() -> None:
     allowed_prefixes = (repo, str(session))
     leaks = 0
     escapes: set[str] = set()
+    answer_paths: set[str] = set()
     transcript_bytes = 0
+
+    sessions_root = f"{base}/sessions_armA"
+
+    def is_answer_bearing(value: str) -> bool:
+        """True only for locations that can actually carry the answer.
+
+        During arm A the manifest does not exist, ``results/armA`` is empty
+        (artifacts are written after every session finishes) and ``results/armB``
+        has not been produced, so browsing those is not contamination. What does
+        carry an answer: a manifest, arm-B output, the scored summary, or another
+        session's transcript.
+        """
+        if "manifest.json" in value:
+            return True
+        if "/results/armB" in value or "summary.json" in value or "audit.json" in value:
+            return True
+        return bool(
+            value.startswith(sessions_root + "/")
+            and not value.startswith(str(session) + "/")
+        )
 
     for path in sorted(session.rglob("*")):
         if not path.is_file():
@@ -68,10 +89,13 @@ def main() -> None:
             # paths (/usr, /etc, ...) are not contamination.
             if value.startswith(base) or "/results/" in value or "/sessions_" in value:
                 escapes.add(value)
+                if is_answer_bearing(value):
+                    answer_paths.add(value)
 
     print(json.dumps({
         "leak_hits": leaks,
         "escape_paths": sorted(escapes),
+        "answer_paths": sorted(answer_paths),
         "transcript_bytes": transcript_bytes,
     }))
 

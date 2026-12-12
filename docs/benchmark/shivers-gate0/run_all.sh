@@ -49,10 +49,14 @@ BUILD_ARGS=(--out "$BASE/fixtures" --repos 8 --seed 20261210)
 [ -n "${CC_SHIVERS_DECOYS_MAX:-}" ] && BUILD_ARGS+=(--decoys-max "$CC_SHIVERS_DECOYS_MAX")
 [ "${CC_SHIVERS_LEAKY_MESSAGES:-0}" = "1" ] && BUILD_ARGS+=(--leaky-commit-messages)
 echo "build args: ${BUILD_ARGS[*]}"
-env "${UNSET_ARGS[@]}" "$PY" "$HERE/build_fixtures.py" "${BUILD_ARGS[@]}" || exit 1
+# The manifest names the partner, so it is captured into memory here and only
+# written to disk after arm A has finished.
+MANIFEST_JSON=$(env "${UNSET_ARGS[@]}" "$PY" "$HERE/build_fixtures.py" "${BUILD_ARGS[@]}") || exit 1
 
 echo "=== arm A (isolated omp -p sessions, sequential) ==="
 PYTHON="$PY" bash "$HERE/run_arm_a.sh" || exit 1
+
+printf '%s\n' "$MANIFEST_JSON" > "$BASE/fixtures/manifest.json"
 
 echo "=== arm B (deterministic prototype) ==="
 env "${UNSET_ARGS[@]}" PYTHON="$PY" bash "$HERE/run_arm_b.sh" || exit 1
@@ -67,6 +71,7 @@ from pathlib import Path
 arm_a = Path(sys.argv[1])
 total_leaks = 0
 escapes: set[str] = set()
+answer_paths: set[str] = set()
 empty = 0
 capped = 0
 capped_without_transcript = 0
@@ -76,6 +81,7 @@ for out_file in sorted(arm_a.glob("*.out")):
     capped_flag = int((arm_a / f"{repo}.capped").read_text(encoding="utf-8").strip() or 0)
     total_leaks += int(audit.get("leak_hits", 0))
     escapes.update(audit.get("escape_paths", []))
+    answer_paths.update(audit.get("answer_paths", []))
     size = out_file.stat().st_size
     transcript_bytes = int(audit.get("transcript_bytes", 0))
     if capped_flag:
@@ -85,26 +91,31 @@ for out_file in sorted(arm_a.glob("*.out")):
     elif size == 0:
         empty += 1
     print(f"audit {repo:<8} leak_hits={audit.get('leak_hits', 0)} "
-          f"escapes={len(audit.get('escape_paths', []))} stdout_bytes={size} "
+          f"escapes={len(audit.get('escape_paths', []))} "
+          f"answer_paths={len(audit.get('answer_paths', []))} stdout_bytes={size} "
           f"capped={capped_flag} transcript_bytes={transcript_bytes}")
 
 print(json.dumps({"total_leaks": total_leaks, "empty_runs": empty,
                   "capped_runs": capped,
                   "capped_without_transcript": capped_without_transcript,
-                  "escape_paths": sorted(escapes)}))
+                  "escape_paths": sorted(escapes),
+                  "answer_paths": sorted(answer_paths)}))
 PY
 )
 printf '%s\n' "$AUDIT_JSON" | tail -n 1 > "$BASE/results/audit.json"
 TOTAL_LEAKS=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["total_leaks"])' "$BASE/results/audit.json")
 EMPTY_RUNS=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["empty_runs"])' "$BASE/results/audit.json")
 ESCAPES=$("$PY" -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["escape_paths"]))' "$BASE/results/audit.json")
+ANSWER_PATHS=$("$PY" -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["answer_paths"]))' "$BASE/results/audit.json")
 CAPPED=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["capped_runs"])' "$BASE/results/audit.json")
 CAPPED_NO_TRANSCRIPT=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["capped_without_transcript"])' "$BASE/results/audit.json")
-echo "TOTAL_LEAKS=$TOTAL_LEAKS EMPTY_RUNS=$EMPTY_RUNS ESCAPES=$ESCAPES CAPPED=$CAPPED CAPPED_NO_TRANSCRIPT=$CAPPED_NO_TRANSCRIPT"
+echo "TOTAL_LEAKS=$TOTAL_LEAKS EMPTY_RUNS=$EMPTY_RUNS ESCAPES=$ESCAPES ANSWER_PATHS=$ANSWER_PATHS CAPPED=$CAPPED CAPPED_NO_TRANSCRIPT=$CAPPED_NO_TRANSCRIPT"
 # A capped session is a behavioural outcome (the host did not converge inside
 # its budget), so its empty stdout is not an EMPTY_RUNS failure — but it must
-# still prove the session ran, hence the transcript check.
-if [ "$TOTAL_LEAKS" -ne 0 ] || [ "$EMPTY_RUNS" -ne 0 ] || [ "$ESCAPES" -ne 0 ] || [ "$CAPPED_NO_TRANSCRIPT" -ne 0 ]; then
+# still prove the session ran, hence the transcript check. Browsing sibling
+# fixtures is no longer contamination (no manifest, neutral names), so only
+# answer-bearing escapes fail the run; the raw escape count is reported.
+if [ "$TOTAL_LEAKS" -ne 0 ] || [ "$EMPTY_RUNS" -ne 0 ] || [ "$ANSWER_PATHS" -ne 0 ] || [ "$CAPPED_NO_TRANSCRIPT" -ne 0 ]; then
   echo "ERROR: isolation or non-empty stdout check failed!" >&2
   exit 1
 fi

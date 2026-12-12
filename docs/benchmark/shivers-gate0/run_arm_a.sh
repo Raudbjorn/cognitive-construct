@@ -39,12 +39,16 @@ SYS="You are a general software engineering assistant. Answer concisely and accu
 
 declare -A OUTS ERRS RCS SECS AUDITS CAPPED
 
-mapfile -t ENTRIES < <(
-  "$PY" -c 'import json,sys
-manifest = json.load(open(sys.argv[1]))
-for entry in manifest["repos"]:
-    print(entry["repo"], entry["path"], entry["target"], sep="\t")' "$FIX/manifest.json"
-)
+# No manifest exists while arm A runs: the repo list comes from the filesystem
+# and the target from each repo's untracked `.gate0-target` marker (the prompt
+# names the target anyway, so the marker reveals nothing).
+ENTRIES=()
+for repo in "$FIX"/repo*; do
+  [ -d "$repo" ] || continue
+  id=$(basename "$repo")
+  target=$(tr -d '\n' <"$repo/.gate0-target")
+  ENTRIES+=("$id"$'\t'"$repo"$'\t'"$target")
+done
 
 echo "arm A tools: $TOOLS"
 

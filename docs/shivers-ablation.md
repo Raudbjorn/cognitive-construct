@@ -14,20 +14,21 @@ The verdict below (`FAIL`) was measured with arm A holding `bash`, so the host r
 
 **Read the arm-A zero precisely.** It is not "the host answered wrongly": every one of the eight sessions hit the 300 s cap and emitted no answer at all. The supported claim is therefore narrower than *the host cannot do this* — it is *the host did not converge within 300 s on any of 8 fixtures using read/grep/glob alone*, while the prototype answered all 8 deterministically. A longer cap could change the arm-A number; it would not change the audit.
 
-### Why three earlier runs were invalid
+### Why four earlier runs were invalid
 
 Each was caught by the audit, and each failure was a different channel:
 
 1. **Harness session store (filesystem).** An arm-A session read `~/.omp/agent/sessions` — this session's own transcripts, carrying repo context, `<memories>` blocks and fixture answers (`481` `shivers` hits). The path classifier only watched base-relative paths, so the read never appeared in `escape_paths`; only the content check caught it.
 2. **omp's internal URI resolvers (not a filesystem path).** With `/tmp`, `/var/tmp`, `sessions/` and `memories/` all tmpfs-masked, a session still grepped old harness transcripts through `history://` and `session://` (`46` `shivers` hits, `89` answer-bearing paths). Those resolvers read SQLite stores *inside the omp process*, so no filesystem mask reaches them.
-3. **Two false positives in the enforced pattern.** A bare `shared/` matched the model's ordinary English ("many objects are shared/reused"); a bare `SKILL\.md`, compiled case-insensitively, matched omp's own tool-doc index entry `tools/manage_skill.md`.
+3. **A false positive in the enforced pattern.** A bare `shared/` matched the model's ordinary English ("many objects are shared/reused" while it reasoned about git object counts).
+4. **A second false positive, in H2.** `SKILL.md` matched omp's own URI documentation — "deeper paths address files such as `MEMORY.md` and `skills/<name>/SKILL.md`" and "`skill:// URL requires a skill name` for `skill://*/SKILL.md`". Anchoring with `(?<![\w-])` fixed `tools/manage_skill.md` but not these, where the preceding character is `/`. The token is unworkable wherever a session may read `omp://` docs, so it was dropped rather than anchored further.
 
 ### Fixes
 
 - Every arm-A session runs inside `bwrap`: system directories read-only, its own fixture repo and session directory read-write, empty tmpfs over `/tmp`, `/var/tmp` and `/run`.
 - A **minimal omp agent directory** is bound over `~/.omp/agent` — config, model catalogue and credentials only. `history.db`, `transcripts.db`, `tool-results.db`, `sessions/`, `memories/`, `artifacts/`, `local/` and `managed-skills/` are excluded. `agent.db` must be copied: it holds the provider credential, and without it the session fails preflight with `No API key found`.
 - The audit flags **every** path outside the session's repo and session directory (restricted to real filesystem roots, so prose and URL fragments are not counted), treats any existing path under `~/.omp` as answer-bearing, and now reports `strict_samples` — up to four surrounding snippets per strict hit, so a count can be adjudicated without a re-run.
-- The enforced pattern anchors `shared/` to this repo's module names and `SKILL.md` with `(?<![\w-])`.
+- The enforced pattern anchors `shared/` to this repo's module names and no longer enforces `SKILL.md`. Dropping it does not weaken detection: an actual `SKILL.md` read is still caught by the path checks (`~/.omp/**` is answer-bearing, and a fixture repo contains none), and a contaminated transcript still trips on the repo identifiers and memory markers.
 
 Probe-verified inside the sandbox: `session://` returns "No past sessions found for this project"; `~/.omp/agent/history.db` and sibling bases are not found; `history://current/full` resolves only to the session's own transcript (`Parent: root`); `omp://tools/*` stays readable as benign harness docs.
 

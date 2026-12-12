@@ -1,6 +1,39 @@
 # Rank #4 Falsification Ablation: Temporal Proprioception Engine (`shivers`)
 
-## Gate 0 Verdict: **FAIL — Phase B Aborted (`shivers/` Untouched)**
+## Update — Hardened Re-Run (H1): **`GATE=GO`** for the no-shell condition
+
+The verdict below (`FAIL`) was measured with arm A holding `bash`, so the host ran `git log --name-only` itself and recovered every partner. The pre-registered revisit condition was exactly that: *the host is denied shell/git access*. The hardened harness now denies it (`--tools=read,grep,glob`), and H1 re-run under a validated isolation audit gives:
+
+| Metric | H1 (hardened) | Threshold | Decision |
+|---|---:|---|---|
+| Arm A — host LLM, `read,grep,glob`, 300 s cap | `0/8` answered (**all 8 capped**) | baseline | — |
+| Arm B — deterministic prototype | `8/8` (recall `1.0`) | `≥ 7/8` | **PASS** |
+| Net ground-truth decision flips | `+8/8` | `≥ +3/8` | **`GATE=GO`** |
+| Decoy traps | `0/8` | — | — |
+| Isolation audit | `TOTAL_LEAKS=0`, `STRICT_LEAKS=0`, `EMPTY_RUNS=0`, `ANSWER_PATHS=0`, `CAPPED_NO_TRANSCRIPT=0` | all `0` | **CLEAN** |
+
+**Read the arm-A zero precisely.** It is not "the host answered wrongly": every one of the eight sessions hit the 300 s cap and emitted no answer at all. The supported claim is therefore narrower than *the host cannot do this* — it is *the host did not converge within 300 s on any of 8 fixtures using read/grep/glob alone*, while the prototype answered all 8 deterministically. A longer cap could change the arm-A number; it would not change the audit.
+
+### Why three earlier runs were invalid
+
+Each was caught by the audit, and each failure was a different channel:
+
+1. **Harness session store (filesystem).** An arm-A session read `~/.omp/agent/sessions` — this session's own transcripts, carrying repo context, `<memories>` blocks and fixture answers (`481` `shivers` hits). The path classifier only watched base-relative paths, so the read never appeared in `escape_paths`; only the content check caught it.
+2. **omp's internal URI resolvers (not a filesystem path).** With `/tmp`, `/var/tmp`, `sessions/` and `memories/` all tmpfs-masked, a session still grepped old harness transcripts through `history://` and `session://` (`46` `shivers` hits, `89` answer-bearing paths). Those resolvers read SQLite stores *inside the omp process*, so no filesystem mask reaches them.
+3. **Two false positives in the enforced pattern.** A bare `shared/` matched the model's ordinary English ("many objects are shared/reused"); a bare `SKILL\.md`, compiled case-insensitively, matched omp's own tool-doc index entry `tools/manage_skill.md`.
+
+### Fixes
+
+- Every arm-A session runs inside `bwrap`: system directories read-only, its own fixture repo and session directory read-write, empty tmpfs over `/tmp`, `/var/tmp` and `/run`.
+- A **minimal omp agent directory** is bound over `~/.omp/agent` — config, model catalogue and credentials only. `history.db`, `transcripts.db`, `tool-results.db`, `sessions/`, `memories/`, `artifacts/`, `local/` and `managed-skills/` are excluded. `agent.db` must be copied: it holds the provider credential, and without it the session fails preflight with `No API key found`.
+- The audit flags **every** path outside the session's repo and session directory (restricted to real filesystem roots, so prose and URL fragments are not counted), treats any existing path under `~/.omp` as answer-bearing, and now reports `strict_samples` — up to four surrounding snippets per strict hit, so a count can be adjudicated without a re-run.
+- The enforced pattern anchors `shared/` to this repo's module names and `SKILL.md` with `(?<![\w-])`.
+
+Probe-verified inside the sandbox: `session://` returns "No past sessions found for this project"; `~/.omp/agent/history.db` and sibling bases are not found; `history://current/full` resolves only to the session's own transcript (`Parent: root`); `omp://tools/*` stays readable as benign harness docs.
+
+*Concurrency caveat:* the sandbox makes parallel runs safe but not comparable — a session that answered alone (`rc=0`, <300 s) capped when two runs shared API throughput. H1 and H2 are therefore run sequentially.
+
+## Gate 0 Verdict (original, with-shell baseline): **FAIL — Phase B Aborted (`shivers/` Untouched)**
 
 | Metric | Result | Threshold / Rule | Decision |
 |---|---:|---|---|

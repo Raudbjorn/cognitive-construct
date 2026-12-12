@@ -9,7 +9,12 @@
 #     deleted, so no session can read another session's transcript;
 #   * answers stay in memory until every session has finished, so no
 #     answer-bearing file exists while any session is running;
-#   * arm B runs after arm A (see run_all.sh) for the same reason.
+#   * arm B runs after arm A (see run_all.sh) for the same reason;
+#   * every session runs inside a bwrap sandbox that exposes only the system
+#     directories, its own fixture repo and its own session directory — the
+#     harness's own session store and memory bank (which contain repo context
+#     and fixture answers) are masked with empty tmpfs mounts, as are /tmp and
+#     /var/tmp so sibling bases are invisible.
 #
 # Usage: CC_SHIVERS_GATE0_DIR=/tmp/cc-gate0-run bash docs/benchmark/shivers-gate0/run_arm_a.sh
 set -uo pipefail
@@ -21,6 +26,7 @@ OUT="$BASE/results/armA"
 SESS="$BASE/sessions_armA"
 PY="${PYTHON:-python3}"
 TOOLS="${CC_SHIVERS_ARM_A_TOOLS:-read,grep,glob,bash}"
+SANDBOX="${CC_SHIVERS_SANDBOX:-1}"
 # A bash-less arm A thrashes on hardened fixtures (10+ minutes observed without
 # converging), so every attempt is capped. A timed-out session that produced
 # output is kept as-is; only empty runs are retried.
@@ -54,7 +60,7 @@ for repo in "$FIX"/repo*; do
   ENTRIES+=("$id"$'\t'"$repo"$'\t'"$target")
 done
 
-echo "arm A tools: $TOOLS"
+echo "arm A tools: $TOOLS sandbox=$SANDBOX"
 
 for entry in "${ENTRIES[@]}"; do
   [ -z "$entry" ] && continue
@@ -79,6 +85,22 @@ for entry in "${ENTRIES[@]}"; do
     "--system-prompt=$SYS"
   )
 
+  # Sandbox binds: system directories read-only, the session's own repo and
+  # session directory read-write, everything that could hold an answer masked.
+  SANDBOX_ARGS=()
+  for d in /usr /bin /sbin /lib /lib64 /etc /opt /sys; do
+    [ -d "$d" ] && SANDBOX_ARGS+=(--ro-bind "$d" "$d")
+  done
+  SANDBOX_ARGS+=(--proc /proc --dev /dev)
+  SANDBOX_ARGS+=(--tmpfs /tmp --tmpfs /var/tmp --tmpfs /run)
+  if [ -d "$HOME/.omp" ]; then
+    SANDBOX_ARGS+=(--bind "$HOME/.omp" "$HOME/.omp")
+    [ -d "$HOME/.omp/agent/sessions" ] && SANDBOX_ARGS+=(--tmpfs "$HOME/.omp/agent/sessions")
+    [ -d "$HOME/.omp/agent/memories" ] && SANDBOX_ARGS+=(--tmpfs "$HOME/.omp/agent/memories")
+  fi
+  SANDBOX_ARGS+=(--bind "$repo" "$repo" --bind "$sdir" "$sdir")
+  SANDBOX_ARGS+=(--setenv HOME "${HOME:-/root}" --die-with-parent)
+
   rc=0
   bytes=0
   capped=0
@@ -88,7 +110,11 @@ for entry in "${ENTRIES[@]}"; do
   t1=$t0
   for attempt in 1 2 3; do
     t0=$(date +%s)
-    out=$(omp "${args[@]}" "$prompt" 2>"$sdir/stderr.txt")
+    if [ "$SANDBOX" = "1" ] && command -v bwrap >/dev/null 2>&1; then
+      out=$(bwrap "${SANDBOX_ARGS[@]}" omp "${args[@]}" "$prompt" 2>"$sdir/stderr.txt")
+    else
+      out=$(omp "${args[@]}" "$prompt" 2>"$sdir/stderr.txt")
+    fi
     rc=$?
     t1=$(date +%s)
     err=$(<"$sdir/stderr.txt")

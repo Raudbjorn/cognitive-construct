@@ -102,6 +102,7 @@ def main() -> None:
     repos = len(rows)
     net_flips = arm_b_hits - arm_a_hits
     leaks = audit.get("total_leaks")
+    leaks_strict = audit.get("total_leaks_strict")
     empty = audit.get("empty_runs")
     escapes = audit.get("escape_paths") or []
     answer_paths = audit.get("answer_paths") or []
@@ -114,8 +115,8 @@ def main() -> None:
         reasons.append(f"arm_a_hits {arm_a_hits} > {MAX_ARM_A}")
     if net_flips < MIN_NET:
         reasons.append(f"net_flips {net_flips} < {MIN_NET}")
-    if leaks not in (0, None):
-        reasons.append(f"TOTAL_LEAKS={leaks}")
+    if leaks_strict not in (0, None):
+        reasons.append(f"STRICT_LEAKS={leaks_strict}")
     if empty not in (0, None):
         reasons.append(f"EMPTY_RUNS={empty}")
     if answer_paths:
@@ -148,7 +149,8 @@ def main() -> None:
     print(f"arm_a_hits={arm_a_hits} arm_a_recall={summary['arm_a_recall']}")
     print(f"arm_b_hits={arm_b_hits} arm_b_recall={summary['arm_b_recall']}")
     print(f"net_flips={net_flips} decoy_traps={decoy_traps}")
-    print(f"TOTAL_LEAKS={leaks} EMPTY_RUNS={empty} ESCAPES={len(escapes)} "
+    print(f"TOTAL_LEAKS={leaks} STRICT_LEAKS={leaks_strict} EMPTY_RUNS={empty} "
+          f"ESCAPES={len(escapes)} "
           f"ANSWER_PATHS={len(audit.get('answer_paths') or [])} CAPPED={capped}")
     print(f"GATE={summary['gate']}")
     if reasons:

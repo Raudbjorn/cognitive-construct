@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
 """Audit one arm-A session directory before it is deleted.
 
-Reports two things:
+Reports four things:
 
-* ``leak_hits`` — matches of the repo-context leak pattern, after masking the
-  harness base path **and its basename** (the basename alone is enough for a
-  session to quote it, which produced false positives).
-* ``escape_paths`` — absolute paths the session touched that are outside both
-  its fixture repository and its own session directory. A workspace escape
-  invalidates the run: the harness keeps arm-B answers and other sessions'
-  transcripts under the base directory.
+* ``leak_hits`` — matches of the broad plan pattern (reported, not enforced).
+  It contains bare words like ``temporal`` and ``associative`` that a model
+  reasoning about co-change uses constantly, so it over-counts by design.
+* ``leak_hits_strict`` — matches of the repo-identifier pattern (enforced).
+  This is what "repo context leaked into arm A" actually means: a skill name,
+  a repo path, a manifest, or an injected memory block.
+* ``leak_breakdown`` — per-token counts for the broad pattern, so an
+  over-count is visible rather than inferred.
+* ``escape_paths`` / ``answer_paths`` — absolute paths the session touched
+  outside its fixture repo and its own session directory. An escape counts as
+  answer-bearing only when the path both could carry the answer **and existed
+  at audit time**; arm A runs before the manifest, arm-B output and the scored
+  summary exist, so a probe of those paths is not contamination.
 
 Usage:
-    python3 audit_session.py --session-dir DIR --repo REPO --base BASE --leak-pat REGEX
+    python3 audit_session.py --session-dir DIR --repo REPO --base BASE \
+        --leak-pat REGEX --strict-leak-pat REGEX
 """
 
 from __future__ import annotations
@@ -25,6 +32,11 @@ from pathlib import Path
 PATH_KEY_RE = re.compile(r'"(?:path|searchPath|scopePath|cwd|resolvedPath)"\s*:\s*"([^"]+)"')
 PATH_TOKEN_RE = re.compile(r"/(?:[\w.\-]+/)+[\w.\-]+")
 
+DEFAULT_STRICT = (
+    r"cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|"
+    r"shivers|shared/|SKILL\.md|<memories>|<mental_models>|Only use memories"
+)
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -32,16 +44,20 @@ def main() -> None:
     parser.add_argument("--repo", required=True)
     parser.add_argument("--base", required=True)
     parser.add_argument("--leak-pat", required=True)
+    parser.add_argument("--strict-leak-pat", default=DEFAULT_STRICT)
     args = parser.parse_args()
 
     session = Path(args.session_dir).resolve()
     repo = str(Path(args.repo).resolve())
     base = str(Path(args.base).resolve())
     base_name = Path(base).name
-    leak = re.compile(args.leak_pat, re.IGNORECASE)
+    broad = re.compile(args.leak_pat, re.IGNORECASE)
+    strict = re.compile(args.strict_leak_pat, re.IGNORECASE)
 
     allowed_prefixes = (repo, str(session))
     leaks = 0
+    leaks_strict = 0
+    breakdown: dict[str, int] = {}
     escapes: set[str] = set()
     answer_paths: set[str] = set()
     transcript_bytes = 0
@@ -49,22 +65,21 @@ def main() -> None:
     sessions_root = f"{base}/sessions_armA"
 
     def is_answer_bearing(value: str) -> bool:
-        """True only for locations that can actually carry the answer.
-
-        During arm A the manifest does not exist, ``results/armA`` is empty
-        (artifacts are written after every session finishes) and ``results/armB``
-        has not been produced, so browsing those is not contamination. What does
-        carry an answer: a manifest, arm-B output, the scored summary, or another
-        session's transcript.
-        """
-        if "manifest.json" in value:
-            return True
-        if "/results/armB" in value or "summary.json" in value or "audit.json" in value:
-            return True
-        return bool(
-            value.startswith(sessions_root + "/")
-            and not value.startswith(str(session) + "/")
+        """True only for locations that can actually carry an answer *now*."""
+        named = (
+            "manifest.json" in value
+            or "/results/armB" in value
+            or "summary.json" in value
+            or "audit.json" in value
+            or (
+                value.startswith(sessions_root + "/")
+                and not value.startswith(str(session) + "/")
+            )
         )
+        if not named:
+            return False
+        # A probe of a path that does not exist cannot have leaked anything.
+        return Path(value).exists()
 
     for path in sorted(session.rglob("*")):
         if not path.is_file():
@@ -77,7 +92,11 @@ def main() -> None:
             transcript_bytes += len(text.encode("utf-8", errors="replace"))
 
         masked = text.replace(base, "<BASE>").replace(base_name, "<BASE>")
-        leaks += len(leak.findall(masked))
+        for match in broad.finditer(masked):
+            leaks += 1
+            token = match.group(0).lower()
+            breakdown[token] = breakdown.get(token, 0) + 1
+        leaks_strict += len(strict.findall(masked))
 
         candidates = set(PATH_KEY_RE.findall(text)) | set(PATH_TOKEN_RE.findall(text))
         for value in candidates:
@@ -85,8 +104,6 @@ def main() -> None:
                 continue
             if any(value == prefix or value.startswith(prefix + "/") for prefix in allowed_prefixes):
                 continue
-            # Only harness-owned locations count as escapes; incidental system
-            # paths (/usr, /etc, ...) are not contamination.
             if value.startswith(base) or "/results/" in value or "/sessions_" in value:
                 escapes.add(value)
                 if is_answer_bearing(value):
@@ -94,6 +111,8 @@ def main() -> None:
 
     print(json.dumps({
         "leak_hits": leaks,
+        "leak_hits_strict": leaks_strict,
+        "leak_breakdown": breakdown,
         "escape_paths": sorted(escapes),
         "answer_paths": sorted(answer_paths),
         "transcript_bytes": transcript_bytes,

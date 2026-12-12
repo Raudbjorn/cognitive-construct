@@ -26,6 +26,10 @@ TOOLS="${CC_SHIVERS_ARM_A_TOOLS:-read,grep,glob,bash}"
 # output is kept as-is; only empty runs are retried.
 MAX_TIME="${CC_SHIVERS_ARM_A_MAX_TIME:-300}"
 LEAK_PAT="${CC_SHIVERS_LEAK_PAT:-cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|shivers|temporal|associative|<memories>|<mental_models>|Only use memories}"
+# The broad pattern above contains bare words ("temporal", "associative") that a
+# model reasoning about co-change uses constantly. Enforcement uses the strict
+# repo-identifier pattern; the broad count is reported for context.
+STRICT_LEAK_PAT="${CC_SHIVERS_STRICT_LEAK_PAT:-cognitive-construct|toulmin|volition|rhetoric|inland-empire|encyclopedia|shivers|shared/|SKILL\.md|<memories>|<mental_models>|Only use memories}"
 
 rm -rf "$OUT" "$SESS"
 mkdir -p "$OUT" "$SESS"
@@ -104,7 +108,8 @@ for entry in "${ENTRIES[@]}"; do
   done
 
   audit=$("$PY" "$HERE/audit_session.py" \
-    --session-dir "$sdir" --repo "$repo" --base "$BASE" --leak-pat "$LEAK_PAT")
+    --session-dir "$sdir" --repo "$repo" --base "$BASE" \
+    --leak-pat "$LEAK_PAT" --strict-leak-pat "$STRICT_LEAK_PAT")
   rm -rf "$sdir"
 
   OUTS[$id]="$out"

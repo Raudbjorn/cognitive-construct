@@ -307,7 +307,7 @@ Volition uses these libraries internally (implementation details are **opaque**)
 - **openai-websearch**: Web search with reasoning
 - **shodan-client**: Security reconnaissance
 
-You interact only through Volition's unified command interface. The underlying protocols (MCP, LSP, HTTP APIs) are hidden.
+You interact only through Volition's unified command interface. The underlying protocols (MCP, HTTP APIs) and the local AST symbol locator are hidden.
 
 ## Error Handling
 
